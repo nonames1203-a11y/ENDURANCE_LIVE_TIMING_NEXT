@@ -871,6 +871,77 @@ mod tests {
         assert_eq!(car.lap_panels["DRIVER_A"].sample.best, 89_000);
     }
 
+
+    #[test]
+    fn late_pit_reentry_closes_previous_visit_before_starting_another() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 1_000)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 12_000, true);
+
+        let events =
+            engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 17_000)], 17_000, true);
+        let car = engine.car(7).unwrap();
+        assert_eq!(car.pit_stops, 1);
+        assert!(car.in_pit);
+        assert_eq!(car.pit_since_ms, 17_000);
+        assert_eq!(
+            events,
+            vec![EngineEvent::PitStopCompleted {
+                car_number: 7,
+                stop_number: 1,
+                duration_ms: 11_000,
+            }]
+        );
+
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 30_000, true);
+        let events = engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 34_000, true);
+        assert_eq!(engine.car(7).unwrap().pit_stops, 2);
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn reset_session_clears_all_runtime_state_but_keeps_roster() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 10, 200.0, false, 0)], 2_000, true);
+        engine
+            .apply_speed(
+                SpeedInput {
+                    name: String::new(),
+                    car: 7,
+                    speed: 50.0,
+                    ..SpeedInput::default()
+                },
+                2_000,
+            )
+            .unwrap();
+        engine
+            .apply_game_lap(
+                LapDoneInput {
+                    name: "DRIVER_A".to_owned(),
+                    lap: 1,
+                    time: 90_000,
+                    at: 2_000,
+                    ..LapDoneInput::default()
+                },
+                2_000,
+            )
+            .unwrap();
+
+        engine.reset_session(10_000);
+        let car = engine.car(7).unwrap();
+        assert_eq!(car.total_checkpoints, 0);
+        assert!(car.active_driver.is_none());
+        assert!(car.stints.is_empty());
+        assert!(car.vehicles.is_empty());
+        assert!(car.game_laps.is_empty());
+        assert_eq!(car.entry.drivers, vec!["DRIVER_A", "DRIVER_B"]);
+
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 11_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 1, 110.0, false, 0)], 12_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
+    }
+
     #[test]
     fn roster_rejects_duplicate_driver_identity() {
         let entries = vec![
