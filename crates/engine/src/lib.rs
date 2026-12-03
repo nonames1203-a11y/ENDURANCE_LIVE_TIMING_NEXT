@@ -505,15 +505,17 @@ impl RaceEngine {
                     if elapsed > 0 && elapsed <= MAX_POSITION_SAMPLE_GAP_MS {
                         let distance = (row.position.x - previous_position.x)
                             .hypot(row.position.y - previous_position.y);
-                        let speed_mph =
-                            distance / (elapsed as f64 / 1_000.0) * METRES_PER_SECOND_TO_MPH;
-                        car.speed_mph = speed_mph;
-                        if distance > 0.4 {
-                            car.velocity_x = (row.position.x - previous_position.x) / distance;
-                            car.velocity_y = (row.position.y - previous_position.y) / distance;
-                        }
-                        if speed_mph > 5.0 {
-                            driver.move_at_ms = now_ms;
+                        let raw_mps = distance / (elapsed as f64 / 1_000.0);
+                        if raw_mps < 120.0 {
+                            let raw_mph = raw_mps * METRES_PER_SECOND_TO_MPH;
+                            car.speed_mph = 0.5 * car.speed_mph + 0.5 * raw_mph;
+                            if distance > 0.4 {
+                                car.velocity_x = (row.position.x - previous_position.x) / distance;
+                                car.velocity_y = (row.position.y - previous_position.y) / distance;
+                            }
+                            if car.speed_mph > 5.0 {
+                                driver.move_at_ms = now_ms;
+                            }
                         }
                     }
                 }
@@ -1093,14 +1095,6 @@ impl RaceEngine {
             return Err(EngineError::UnknownDriver(driver_name));
         }
 
-        let speed_mph = input.speed.max(0.0) * METRES_PER_SECOND_TO_MPH;
-        let driver = car.drivers.entry(driver_name.clone()).or_default();
-        if speed_mph > 5.0 {
-            driver.move_at_ms = now_ms;
-        }
-        driver.seen_at_ms = now_ms;
-        car.speed_mph = speed_mph;
-        car.last_seen_at_ms = now_ms;
         car.vehicles.insert(
             driver_name,
             VehicleState {
