@@ -216,7 +216,9 @@ mod tests {
 
     #[tokio::test]
     async fn telemetry_is_not_claimed_as_migrated() {
-        let state = AppState { ingest_key: Some(Arc::from("test-secret")) };
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
         let response = app(state)
             .oneshot(
                 Request::builder()
