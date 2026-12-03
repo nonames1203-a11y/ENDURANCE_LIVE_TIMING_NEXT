@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import itertools
 import json
 import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 from endurance_sim.track import validate_track
 
@@ -117,7 +119,7 @@ class TrackPath:
 def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceConfig:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise ValueError("race config root must be an object")
+        raise TypeError("race config root must be an object")
     duration = duration_seconds if duration_seconds is not None else raw.get("duration_seconds", 180)
     interval = int(raw.get("sample_interval_ms", 1000))
     checkpoints = int(raw.get("checkpoints_per_lap", 40))
@@ -137,7 +139,7 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
     seen_drivers: set[str] = set()
     for item in raw_cars:
         if not isinstance(item, dict):
-            raise ValueError("each car must be an object")
+            raise TypeError("each car must be an object")
         raw_name = item.get("name")
         name = raw_name.strip() if isinstance(raw_name, str) else ""
         number = int(item.get("number", 0))
@@ -171,18 +173,18 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
             raise ValueError(f"car {number} fuel_laps must be between 1 and 20")
         stops_raw = item.get("pit_stops", [])
         if not isinstance(stops_raw, list):
-            raise ValueError(f"car {number} pit_stops must be an array")
+            raise TypeError(f"car {number} pit_stops must be an array")
         stops: list[PitStop] = []
         for stop in stops_raw:
             if not isinstance(stop, dict):
-                raise ValueError(f"car {number} pit stop must be an object")
+                raise TypeError(f"car {number} pit stop must be an object")
             at = float(stop.get("at_seconds", -1))
             length = float(stop.get("duration_seconds", 0))
             if not math.isfinite(at) or not math.isfinite(length) or at < 0 or length <= 0:
                 raise ValueError(f"car {number} has an invalid pit stop")
             stops.append(PitStop(round(at * 1000), round(length * 1000)))
         stops.sort(key=lambda stop: stop.at_ms)
-        if any(a.at_ms + a.duration_ms > b.at_ms for a, b in zip(stops, stops[1:])):
+        if any(a.at_ms + a.duration_ms > b.at_ms for a, b in itertools.pairwise(stops)):
             raise ValueError(f"car {number} pit stops may not overlap")
         z = float(item.get("z", 0))
         if not math.isfinite(z):
