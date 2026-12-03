@@ -1,4 +1,10 @@
-use std::{collections::HashSet, env, net::SocketAddr, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::HashSet,
+    env,
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     Json, Router,
@@ -204,8 +210,7 @@ async fn validate_speed(Json(payload): Json<Value>) -> Response {
         }
     };
     let name = input.name.trim();
-    let valid_identity = input.car > 0
-        || (!name.is_empty() && name.chars().count() <= 40);
+    let valid_identity = input.car > 0 || (!name.is_empty() && name.chars().count() <= 40);
     let valid_values = input.car >= 0
         && (input.car > 0 || name.chars().count() <= 40)
         && input.speed.is_finite()
