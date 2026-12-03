@@ -56,16 +56,6 @@ async fn meta(State(state): State<AppState>) -> Json<ApiMeta> {
     })
 }
 
-async fn ingest_disabled() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(ApiError {
-            error: "ingest_not_migrated",
-            message: "Telemetry persistence and domain parity are not implemented yet.",
-        }),
-    )
-}
-
 async fn require_ingest_key(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -177,7 +167,12 @@ mod tests {
     #[tokio::test]
     async fn health_endpoint_is_live() {
         let response = app(AppState::default())
-            .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -188,7 +183,9 @@ mod tests {
 
     #[tokio::test]
     async fn telemetry_requires_authentication() {
-        let state = AppState { ingest_key: Some(Arc::from("test-secret")) };
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
         let response = app(state)
             .oneshot(
                 Request::builder()
@@ -227,7 +224,12 @@ mod tests {
     #[tokio::test]
     async fn meta_discloses_unconfigured_persistence() {
         let response = app(AppState::default())
-            .oneshot(Request::builder().uri("/api/v1/meta").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/meta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
