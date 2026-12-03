@@ -1,5 +1,6 @@
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{collections::HashSet, env, net::SocketAddr, sync::Arc};
 
+use endurance_domain::TelemetryRow;
 use axum::{
     Json, Router,
     body::Body,
@@ -104,25 +105,73 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
-    if payload.is_object() {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(ApiError {
-                error: "ingest_not_migrated",
-                message: "Telemetry persistence and domain parity are not implemented yet.",
-            }),
-        )
-            .into_response()
-    } else {
-        (
+    let rows: Vec<TelemetryRow> = match serde_json::from_value(payload) {
+        Ok(rows) => rows,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    error: "invalid_payload",
+                    message: "Telemetry payload must be a JSON array of valid telemetry rows.",
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    if rows.is_empty() {
+        return (
             StatusCode::BAD_REQUEST,
             Json(ApiError {
-                error: "invalid_payload",
-                message: "Telemetry payload must be a JSON object.",
+                error: "empty_payload",
+                message: "Telemetry snapshot must contain at least one row.",
             }),
         )
-            .into_response()
+            .into_response();
     }
+    if rows.len() > 256 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError {
+                error: "too_many_rows",
+                message: "Telemetry snapshot cannot contain more than 256 rows.",
+            }),
+        )
+            .into_response();
+    }
+
+    let mut names = HashSet::with_capacity(rows.len());
+    let valid = rows.iter().all(|row| {
+        !row.name.trim().is_empty()
+            && row.name.chars().count() <= 64
+            && names.insert(row.name.as_str())
+            && (0..=300_000).contains(&row.checkpoints)
+            && row.pit_since >= 0
+            && row.t >= 0
+            && row.time_diff.is_finite()
+            && row.position.x.is_finite()
+            && row.position.y.is_finite()
+            && row.position.z.is_finite()
+    });
+    if !valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "invalid_row",
+                message: "Telemetry rows contain invalid identity, checkpoint, time or coordinate values.",
+            }),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(ApiError {
+            error: "ingest_not_migrated",
+            message: "Telemetry persistence and domain parity are not implemented yet.",
+        }),
+    )
+        .into_response()
 }
 
 fn app(state: AppState) -> Router {
