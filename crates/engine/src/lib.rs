@@ -1431,6 +1431,196 @@ mod tests {
         assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
     }
 
+
+    fn two_car_engine(class_rank_a: i32, class_rank_b: i32) -> RaceEngine {
+        RaceEngine::new(
+            vec![
+                CarEntry {
+                    number: 1,
+                    class_name: "GT3".to_owned(),
+                    class_rank: class_rank_a,
+                    team: "Team A".to_owned(),
+                    drivers: vec!["DRIVER_A".to_owned()],
+                },
+                CarEntry {
+                    number: 2,
+                    class_name: "GT4".to_owned(),
+                    class_rank: class_rank_b,
+                    team: "Team B".to_owned(),
+                    drivers: vec!["DRIVER_B".to_owned()],
+                },
+            ],
+            40,
+            1_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stopped_car_creates_yellow_hazard_and_nearby_car_gets_flag() {
+        let mut engine = two_car_engine(0, 1);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 60.0, false, 0),
+            ],
+            9_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 120.0, false, 0),
+            ],
+            12_000,
+            true,
+        );
+
+        let events = engine.evaluate_race_control(&[1, 2], 12_000, true, false, false, true);
+        let hazard = engine.hazards().next().unwrap();
+        assert_eq!(hazard.car_number, 1);
+        assert_eq!(hazard.kind, HazardKind::Stopped);
+        assert_eq!(hazard.level, 1);
+        assert!(engine.car(2).unwrap().yellow_active(12_000));
+        assert_eq!(engine.car(2).unwrap().yellow_level, 1);
+        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+            car_number: 2,
+            level: 1,
+        }));
+
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 120.0, false, 0),
+            ],
+            32_001,
+            true,
+        );
+        engine.evaluate_race_control(&[1, 2], 32_001, true, false, false, true);
+        assert_eq!(engine.hazards().next().unwrap().level, 2);
+        assert_eq!(engine.car(2).unwrap().yellow_level, 2);
+
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 130.0, false, 0),
+                row("DRIVER_B", 0, 140.0, false, 0),
+            ],
+            33_001,
+            true,
+        );
+        engine.evaluate_race_control(&[1, 2], 33_001, true, false, false, true);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 170.0, false, 0),
+            ],
+            34_501,
+            true,
+        );
+        let events = engine.evaluate_race_control(&[1, 2], 34_501, true, false, false, true);
+        assert!(engine.hazards().next().is_none());
+        assert!(events.contains(&EngineEvent::YellowHazardCleared { car_number: 1 }));
+    }
+
+    #[test]
+    fn faster_class_behind_lapped_car_triggers_blue_flag_and_three_strikes() {
+        let mut engine = two_car_engine(0, 1);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+
+        let events = engine.evaluate_race_control(&[1, 2], 2_000, true, false, false, true);
+        assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
+        assert!(engine.car(2).unwrap().blue_flag.active);
+        assert!(engine.car(1).unwrap().blue_approach_active(2_000));
+
+        let first = engine.evaluate_race_control(&[1, 2], 17_000, true, false, false, true);
+        let second = engine.evaluate_race_control(&[1, 2], 32_000, true, false, false, true);
+        let third = engine.evaluate_race_control(&[1, 2], 47_000, true, false, false, true);
+        assert!(first.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 1,
+        }));
+        assert!(second.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 2,
+        }));
+        assert!(third.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 3,
+        }));
+        assert!(third.contains(&EngineEvent::BlueFlagPenalty { car_number: 2 }));
+        assert_eq!(engine.car(2).unwrap().blue_flag.infractions, 0);
+
+        let cleared = engine.evaluate_race_control(&[2], 50_001, true, false, false, true);
+        assert!(cleared.contains(&EngineEvent::BlueFlagCleared { car_number: 2 }));
+        assert!(!engine.car(2).unwrap().blue_flag.active);
+    }
+
+    #[test]
+    fn lapped_same_class_car_gets_blue_flag_but_neutralized_and_timed_modes_do_not() {
+        let mut engine = two_car_engine(0, 0);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 100, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 100, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+        let events = engine.evaluate_race_control(&[1, 2], 2_000, true, false, false, true);
+        assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
+
+        let mut suppressed = two_car_engine(0, 1);
+        suppressed.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        suppressed.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+        assert!(
+            suppressed
+                .evaluate_race_control(&[1, 2], 2_000, true, true, false, true)
+                .is_empty()
+        );
+        assert!(
+            suppressed
+                .evaluate_race_control(&[1, 2], 2_000, true, false, true, true)
+                .is_empty()
+        );
+    }
+
     #[test]
     fn roster_rejects_duplicate_driver_identity() {
         let entries = vec![
