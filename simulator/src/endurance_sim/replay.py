@@ -9,10 +9,10 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
-from typing import Any
 
 
 def _is_local(host: str | None) -> bool:
