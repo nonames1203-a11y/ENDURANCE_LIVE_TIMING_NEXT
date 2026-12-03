@@ -1352,6 +1352,7 @@ mod tests {
 
         let car = engine.car(7).unwrap();
         assert!(car.vehicles.contains_key("DRIVER_A"));
+        assert_eq!(car.speed_mph, 0.0);
         assert_eq!(car.lap_panels["DRIVER_A"].sample.best, 89_000);
     }
 
@@ -1612,6 +1613,21 @@ mod tests {
             suppressed
                 .evaluate_race_control(&[1, 2], 2_000, true, false, true, true)
                 .is_empty()
+        );
+    }
+
+
+    #[test]
+    fn stationary_car_in_pit_does_not_create_yellow_hazard() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 9_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 12_000, true);
+        let events = engine.evaluate_race_control(&[7], 12_000, true, false, false, true);
+        assert!(engine.hazards().next().is_none());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::YellowHazardRaised { .. }))
         );
     }
 
