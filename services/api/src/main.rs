@@ -248,7 +248,9 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
         );
     }
     // The Go handler normalizes out-of-range lap-panel values instead of rejecting the sample.
-    not_migrated("Lap panel shape is compatible; lap values still require legacy normalization and persistence.")
+    not_migrated(
+        "Lap panel shape is compatible; lap values still require legacy normalization and persistence.",
+    )
 }
 
 async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
