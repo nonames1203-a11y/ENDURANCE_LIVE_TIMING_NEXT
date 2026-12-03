@@ -1,0 +1,34 @@
+{
+  "flags": {
+    "blueFlag": false,
+    "redFlag": false,
+    "slowZones": []
+  },
+  "laps": {
+    "nativeLaps": true,
+    "totalLaps": 5,
+    "checkpointsPerLap": null,
+    "cpLocked": false,
+    "resetId": 0
+  },
+  "session": {
+    "title": "JGVRP GRAND PRIX",
+    "session": "RACE",
+    "mode": "race",
+    "status": "idle",
+    "startedAt": 0,
+    "endsAt": 0,
+    "pausedAt": 0,
+    "graceSec": 90,
+    "qualiMinutes": 15,
+    "resultId": ""
+  },
+  "classes": [],
+  "entries": [],
+  "drivers": {},
+  "penalties": [],
+  "rcm": [],
+  "log": [],
+  "incidents": [],
+  "nextId": 0
+}
