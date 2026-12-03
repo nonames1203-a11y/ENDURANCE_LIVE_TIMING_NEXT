@@ -57,3 +57,24 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+
+  tooling:
+    name: k6 and PowerShell syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate k6 JavaScript syntax
+        run: node --input-type=module --check < loadtest/k6/spectators.js
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/run-endurance-simulation.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | Format-List
+            exit 1
+          }
