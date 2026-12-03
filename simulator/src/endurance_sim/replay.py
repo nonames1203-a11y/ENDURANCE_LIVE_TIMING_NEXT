@@ -48,14 +48,21 @@ def replay_scenario(
     speed_factor: float = 1.0,
     max_frames: int | None = None,
     timeout: float = 10.0,
+    allow_remote: bool = False,
 ) -> dict[str, int]:
     parsed = urlparse(base_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("base URL must be an absolute HTTP(S) URL")
+    if not _is_local(parsed.hostname) and not allow_remote:
+        raise ValueError("remote replay requires explicit allow_remote opt-in")
     if not token:
         raise ValueError("INGEST_KEY is required")
-    if not speed_factor > 0:
-        raise ValueError("speed_factor must be greater than zero")
+    if not math.isfinite(speed_factor) or speed_factor <= 0:
+        raise ValueError("speed_factor must be finite and greater than zero")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and greater than zero")
+    if max_frames is not None and max_frames < 1:
+        raise ValueError("max_frames must be positive when specified")
 
     base_epoch_ms = time.time_ns() // 1_000_000
     start_clock = time.monotonic()
@@ -132,6 +139,7 @@ def main() -> int:
             args.speed_factor,
             args.max_frames,
             args.timeout,
+            args.allow_remote,
         )
     except (OSError, TypeError, ValueError, RuntimeError, HTTPError, URLError) as error:
         print(f"replay stopped: {error}", file=sys.stderr)
