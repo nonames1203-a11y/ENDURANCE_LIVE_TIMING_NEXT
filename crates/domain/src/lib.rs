@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn parses_legacy_camel_case_snapshot_and_defaults_missing_fields() {
         let raw = r##"{
-            "flags": {"blueFlag": true, "slowZones": [2, 4]},
+            "flags": {"greenFlag": true, "slowZones": [2, 4]},
             "laps": {"nativeLaps": true, "totalLaps": 24, "checkpointsPerLap": 42},
             "session": {"mode": "endurance", "status": "running", "startedAt": 1730000000000},
             "classes": [{"id": 1, "name": "GT3", "short": "GT3", "color": "#ff0000"}],
@@ -336,7 +336,7 @@ mod tests {
             "rcm": [{"id": 4, "at": 1730000000200, "level": "warn", "text": "YELLOW"}]
         }"##;
         let snapshot: Snapshot = serde_json::from_str(raw).unwrap();
-        assert!(snapshot.flags.blue_flag);
+        assert!(snapshot.flags.green_flag);
         assert_eq!(snapshot.flags.slow_zones, vec![2, 4]);
         assert_eq!(snapshot.laps.checkpoints_per_lap, Some(42));
         assert_eq!(snapshot.session.mode, "endurance");
