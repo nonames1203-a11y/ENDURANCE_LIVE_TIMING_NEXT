@@ -337,7 +337,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-
     #[tokio::test]
     async fn telemetry_rejects_body_larger_than_legacy_limit() {
         let state = AppState {
