@@ -371,13 +371,13 @@ impl RaceEngine {
                     continue;
                 }
                 driver.accumulated_checkpoints +=
-                    driver.last_checkpoint - driver.base_checkpoint;
+                    i64::from(driver.last_checkpoint - driver.base_checkpoint);
                 driver.base_checkpoint = 0;
                 driver.last_checkpoint = row.checkpoints;
                 driver.high_water_at_ms = now_ms;
             } else if row.checkpoints - driver.last_checkpoint > CHECKPOINT_RESYNC_GAP {
                 driver.accumulated_checkpoints +=
-                    driver.last_checkpoint - driver.base_checkpoint;
+                    i64::from(driver.last_checkpoint - driver.base_checkpoint);
                 driver.base_checkpoint = row.checkpoints;
                 driver.last_checkpoint = row.checkpoints;
                 driver.high_water_at_ms = now_ms;
@@ -605,6 +605,7 @@ impl RaceEngine {
         }
         driver.seen_at_ms = now_ms;
         car.speed_mph = speed_mph;
+        car.last_seen_at_ms = now_ms;
         car.vehicles.insert(
             driver_name,
             VehicleState {
