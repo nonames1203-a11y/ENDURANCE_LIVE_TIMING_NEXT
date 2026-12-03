@@ -1,0 +1,861 @@
+//! Pure endurance race state machine.
+//!
+//! This crate deliberately has no database, HTTP or FiveM dependency. It mirrors the
+//! legacy Go engine's endurance checkpoint aggregation and can be tested independently
+//! before the API adapter is allowed to mutate live race state.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+
+use endurance_domain::{LapDoneInput, LapPanelInput, Position, SpeedInput, TelemetryRow};
+
+pub const MAX_TELEMETRY_ROWS: usize = 256;
+pub const MAX_CHECKPOINT_INDEX: i32 = 300_000;
+pub const CHECKPOINT_RESYNC_GAP: i32 = 512;
+pub const STALE_CHECKPOINT_WINDOW_MS: i64 = 3_000;
+pub const PIT_GRACE_MS: i64 = 4_000;
+pub const MIN_COUNTED_PIT_STOP_MS: i64 = 8_000;
+const FRESH_DRIVER_WINDOW_MS: i64 = 3_000;
+const MAX_PIT_AGE_MS: i64 = 30 * 60 * 1_000;
+const MAX_POSITION_SAMPLE_GAP_MS: i64 = 5_000;
+const METRES_PER_SECOND_TO_MPH: f64 = 2.236_936_292_054_4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarEntry {
+    pub number: i32,
+    pub class_name: String,
+    pub team: String,
+    pub drivers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineError {
+    InvalidCheckpointRate,
+    EmptyRoster,
+    InvalidCarNumber(i32),
+    DuplicateCarNumber(i32),
+    InvalidClass(i32),
+    InvalidDriver(i32),
+    DuplicateDriver(String),
+    UnknownCar(i32),
+    UnknownDriver(String),
+    InvalidVehicleSample,
+    InvalidLapCompletion,
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCheckpointRate => formatter.write_str("checkpoints per lap must be 1..=60"),
+            Self::EmptyRoster => formatter.write_str("race roster must contain at least one car"),
+            Self::InvalidCarNumber(number) => write!(formatter, "invalid car number {number}"),
+            Self::DuplicateCarNumber(number) => write!(formatter, "duplicate car number {number}"),
+            Self::InvalidClass(number) => write!(formatter, "car {number} has no class"),
+            Self::InvalidDriver(number) => write!(formatter, "car {number} has an invalid driver roster"),
+            Self::DuplicateDriver(name) => write!(formatter, "driver {name} is assigned to multiple cars"),
+            Self::UnknownCar(number) => write!(formatter, "unknown car {number}"),
+            Self::UnknownDriver(name) => write!(formatter, "unknown driver {name}"),
+            Self::InvalidVehicleSample => formatter.write_str("vehicle sample contains invalid numeric values"),
+            Self::InvalidLapCompletion => formatter.write_str("game lap completion is outside accepted ranges"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriverProgress {
+    pub last_checkpoint: i32,
+    pub base_checkpoint: i32,
+    pub accumulated_checkpoints: i32,
+    pub high_water_at_ms: i64,
+    pub move_at_ms: i64,
+    pub seen_at_ms: i64,
+    pub initialized: bool,
+    pub in_pit: bool,
+    pub pit_since_ms: i64,
+    pub last_position: Option<Position>,
+    pub last_position_at_ms: i64,
+}
+
+impl DriverProgress {
+    fn total_checkpoints(&self) -> i64 {
+        i64::from(self.accumulated_checkpoints)
+            + i64::from(self.last_checkpoint)
+            - i64::from(self.base_checkpoint)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverStint {
+    pub driver: String,
+    pub start_checkpoint: i32,
+    pub start_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleState {
+    pub sample: SpeedInput,
+    pub seen_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LapPanelState {
+    pub sample: LapPanelInput,
+    pub seen_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameLap {
+    pub driver: String,
+    pub lap: i32,
+    pub time_ms: i64,
+    pub at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineEvent {
+    PitStopCompleted {
+        car_number: i32,
+        stop_number: u32,
+        duration_ms: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarProgress {
+    pub entry: CarEntry,
+    pub total_checkpoints: i32,
+    pub checkpoint_times: BTreeMap<i32, i64>,
+    pub active_driver: Option<String>,
+    pub drivers: BTreeMap<String, DriverProgress>,
+    pub stints: Vec<DriverStint>,
+    pub in_pit: bool,
+    pub pit_since_ms: i64,
+    pub pending_pit_exit_ms: Option<i64>,
+    pub pending_pit_start_ms: i64,
+    pub pit_stops: u32,
+    pub finished: bool,
+    pub finish_at_ms: Option<i64>,
+    pub last_seen_at_ms: i64,
+    pub position: Option<Position>,
+    pub speed_mph: f64,
+    pub time_diff_ms: f64,
+    pub vehicles: BTreeMap<String, VehicleState>,
+    pub lap_panels: BTreeMap<String, LapPanelState>,
+    pub game_laps: BTreeMap<String, BTreeMap<i32, GameLap>>,
+}
+
+impl CarProgress {
+    fn new(entry: CarEntry) -> Self {
+        Self {
+            entry,
+            total_checkpoints: 0,
+            checkpoint_times: BTreeMap::new(),
+            active_driver: None,
+            drivers: BTreeMap::new(),
+            stints: Vec::new(),
+            in_pit: false,
+            pit_since_ms: 0,
+            pending_pit_exit_ms: None,
+            pending_pit_start_ms: 0,
+            pit_stops: 0,
+            finished: false,
+            finish_at_ms: None,
+            last_seen_at_ms: 0,
+            position: None,
+            speed_mph: 0.0,
+            time_diff_ms: 0.0,
+            vehicles: BTreeMap::new(),
+            lap_panels: BTreeMap::new(),
+            game_laps: BTreeMap::new(),
+        }
+    }
+
+    pub fn laps_from_checkpoints(&self, checkpoints_per_lap: i32) -> i32 {
+        if checkpoints_per_lap <= 0 {
+            0
+        } else {
+            self.total_checkpoints / checkpoints_per_lap
+        }
+    }
+
+    pub fn pit_shown(&self, now_ms: i64) -> bool {
+        self.in_pit
+            || self
+                .pending_pit_exit_ms
+                .is_some_and(|exit| now_ms.saturating_sub(exit) < PIT_GRACE_MS)
+    }
+
+    pub fn pit_since_value(&self) -> i64 {
+        if self.in_pit {
+            self.pit_since_ms
+        } else if self.pending_pit_exit_ms.is_some() {
+            self.pending_pit_start_ms
+        } else {
+            0
+        }
+    }
+
+    pub fn best_game_lap_ms(&self, driver: &str) -> Option<i64> {
+        self.game_laps
+            .get(driver)?
+            .values()
+            .map(|lap| lap.time_ms)
+            .min()
+    }
+
+    pub fn last_game_lap(&self, driver: &str) -> Option<&GameLap> {
+        self.game_laps.get(driver)?.values().next_back()
+    }
+
+    fn driver_at(&self, at_ms: i64) -> Option<String> {
+        self.stints
+            .iter()
+            .rev()
+            .find(|stint| stint.start_at_ms <= at_ms)
+            .map(|stint| stint.driver.clone())
+            .or_else(|| self.active_driver.clone())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RaceEngine {
+    checkpoints_per_lap: i32,
+    session_started_at_ms: i64,
+    cars: BTreeMap<i32, CarProgress>,
+    driver_to_car: HashMap<String, i32>,
+}
+
+impl RaceEngine {
+    pub fn new(
+        entries: Vec<CarEntry>,
+        checkpoints_per_lap: i32,
+        session_started_at_ms: i64,
+    ) -> Result<Self, EngineError> {
+        if !(1..=60).contains(&checkpoints_per_lap) {
+            return Err(EngineError::InvalidCheckpointRate);
+        }
+        if entries.is_empty() {
+            return Err(EngineError::EmptyRoster);
+        }
+
+        let mut cars = BTreeMap::new();
+        let mut driver_to_car = HashMap::new();
+        for entry in entries {
+            if !(1..=999).contains(&entry.number) {
+                return Err(EngineError::InvalidCarNumber(entry.number));
+            }
+            if cars.contains_key(&entry.number) {
+                return Err(EngineError::DuplicateCarNumber(entry.number));
+            }
+            if entry.class_name.trim().is_empty() {
+                return Err(EngineError::InvalidClass(entry.number));
+            }
+            if !(1..=12).contains(&entry.drivers.len())
+                || entry
+                    .drivers
+                    .iter()
+                    .any(|driver| driver.trim().is_empty() || driver.chars().count() > 40)
+            {
+                return Err(EngineError::InvalidDriver(entry.number));
+            }
+            let mut local_drivers = HashSet::new();
+            for driver in &entry.drivers {
+                if !local_drivers.insert(driver.clone()) || driver_to_car.contains_key(driver) {
+                    return Err(EngineError::DuplicateDriver(driver.clone()));
+                }
+                driver_to_car.insert(driver.clone(), entry.number);
+            }
+            cars.insert(entry.number, CarProgress::new(entry));
+        }
+
+        Ok(Self {
+            checkpoints_per_lap,
+            session_started_at_ms,
+            cars,
+            driver_to_car,
+        })
+    }
+
+    pub fn checkpoints_per_lap(&self) -> i32 {
+        self.checkpoints_per_lap
+    }
+
+    pub fn car(&self, number: i32) -> Option<&CarProgress> {
+        self.cars.get(&number)
+    }
+
+    pub fn cars(&self) -> impl Iterator<Item = &CarProgress> {
+        self.cars.values()
+    }
+
+    pub fn car_for_driver(&self, driver: &str) -> Option<i32> {
+        self.driver_to_car.get(driver).copied()
+    }
+
+    pub fn is_inactive_driver(&self, driver: &str) -> bool {
+        self.car_for_driver(driver)
+            .and_then(|number| self.cars.get(&number))
+            .and_then(|car| car.active_driver.as_deref())
+            .is_some_and(|active| active != driver)
+    }
+
+    pub fn apply_snapshot(
+        &mut self,
+        rows: &[TelemetryRow],
+        now_ms: i64,
+        running: bool,
+    ) -> Vec<EngineEvent> {
+        if now_ms < 0 {
+            return Vec::new();
+        }
+
+        let mut touched = HashSet::new();
+        let mut seen_in_snapshot = HashSet::new();
+
+        for row in rows.iter().take(MAX_TELEMETRY_ROWS) {
+            if row.name.trim().is_empty()
+                || row.name.chars().count() > 40
+                || !(0..=MAX_CHECKPOINT_INDEX).contains(&row.checkpoints)
+                || row.time_diff.is_finite().not()
+                || !row.position.x.is_finite()
+                || !row.position.y.is_finite()
+                || !row.position.z.is_finite()
+                || row.pit_since < 0
+                || row.t < 0
+                || !seen_in_snapshot.insert(row.name.clone())
+            {
+                continue;
+            }
+
+            let Some(number) = self.driver_to_car.get(&row.name).copied() else {
+                continue;
+            };
+            let Some(car) = self.cars.get_mut(&number) else {
+                continue;
+            };
+
+            let driver = car.drivers.entry(row.name.clone()).or_default();
+            driver.seen_at_ms = now_ms;
+            let previous_checkpoint = if driver.initialized {
+                driver.last_checkpoint
+            } else {
+                row.checkpoints
+            };
+
+            if !driver.initialized {
+                driver.last_checkpoint = row.checkpoints;
+                driver.high_water_at_ms = now_ms;
+                if !running || row.checkpoints > CHECKPOINT_RESYNC_GAP {
+                    driver.base_checkpoint = row.checkpoints;
+                }
+                driver.initialized = true;
+            } else if !running {
+                driver.last_checkpoint = row.checkpoints;
+                driver.base_checkpoint = row.checkpoints;
+                driver.accumulated_checkpoints = 0;
+                driver.high_water_at_ms = now_ms;
+            } else if row.checkpoints < driver.last_checkpoint {
+                if now_ms.saturating_sub(driver.high_water_at_ms) < STALE_CHECKPOINT_WINDOW_MS {
+                    continue;
+                }
+                driver.accumulated_checkpoints +=
+                    driver.last_checkpoint - driver.base_checkpoint;
+                driver.base_checkpoint = 0;
+                driver.last_checkpoint = row.checkpoints;
+                driver.high_water_at_ms = now_ms;
+            } else if row.checkpoints - driver.last_checkpoint > CHECKPOINT_RESYNC_GAP {
+                driver.accumulated_checkpoints +=
+                    driver.last_checkpoint - driver.base_checkpoint;
+                driver.base_checkpoint = row.checkpoints;
+                driver.last_checkpoint = row.checkpoints;
+                driver.high_water_at_ms = now_ms;
+            } else {
+                driver.last_checkpoint = row.checkpoints;
+                driver.high_water_at_ms = now_ms;
+            }
+
+            if row.checkpoints > previous_checkpoint {
+                driver.move_at_ms = now_ms;
+            }
+
+            let has_position = row.position.x != 0.0 || row.position.y != 0.0;
+            if has_position {
+                if let Some(previous_position) = &driver.last_position {
+                    let elapsed = now_ms.saturating_sub(driver.last_position_at_ms);
+                    if elapsed > 0 && elapsed <= MAX_POSITION_SAMPLE_GAP_MS {
+                        let distance = (row.position.x - previous_position.x)
+                            .hypot(row.position.y - previous_position.y);
+                        let speed_mph = distance / (elapsed as f64 / 1_000.0)
+                            * METRES_PER_SECOND_TO_MPH;
+                        car.speed_mph = speed_mph;
+                        if speed_mph > 5.0 {
+                            driver.move_at_ms = now_ms;
+                        }
+                    }
+                }
+                driver.last_position = Some(row.position.clone());
+                driver.last_position_at_ms = now_ms;
+                car.position = Some(row.position.clone());
+            }
+
+            driver.in_pit = row.in_pit;
+            driver.pit_since_ms = if row.in_pit {
+                if row.pit_since > 0
+                    && row.pit_since <= now_ms.saturating_add(500)
+                    && now_ms.saturating_sub(row.pit_since) < MAX_PIT_AGE_MS
+                {
+                    row.pit_since
+                } else {
+                    now_ms
+                }
+            } else {
+                0
+            };
+            car.time_diff_ms = row.time_diff;
+            car.last_seen_at_ms = now_ms;
+            touched.insert(number);
+        }
+
+        let mut events = Vec::new();
+        for number in touched {
+            if let Some(car) = self.cars.get_mut(&number) {
+                Self::update_car_progress(car, self.session_started_at_ms, now_ms, running, &mut events);
+            }
+        }
+        events
+    }
+
+    fn update_car_progress(
+        car: &mut CarProgress,
+        session_started_at_ms: i64,
+        now_ms: i64,
+        running: bool,
+        events: &mut Vec<EngineEvent>,
+    ) {
+        let total = car
+            .drivers
+            .values()
+            .map(DriverProgress::total_checkpoints)
+            .sum::<i64>()
+            .max(0)
+            .min(i64::from(MAX_CHECKPOINT_INDEX)) as i32;
+
+        if running && total > car.total_checkpoints {
+            let previous = car.total_checkpoints;
+            for checkpoint in previous + 1..=total {
+                let mut crossed_at = now_ms;
+                if let Some(previous_at) = car.checkpoint_times.get(&(checkpoint - 1)) {
+                    crossed_at = crossed_at.max(*previous_at);
+                }
+                car.checkpoint_times.insert(checkpoint, crossed_at);
+            }
+            car.total_checkpoints = total;
+        } else if !running {
+            car.total_checkpoints = 0;
+            car.checkpoint_times.clear();
+        }
+
+        let mut active: Option<(String, i64)> = None;
+        for (name, driver) in &car.drivers {
+            match &active {
+                Some((active_name, active_at))
+                    if driver.move_at_ms < *active_at
+                        || (driver.move_at_ms == *active_at && name >= active_name) => {}
+                _ => active = Some((name.clone(), driver.move_at_ms)),
+            }
+        }
+        if let Some((name, move_at)) = active {
+            if move_at > 0 {
+                car.active_driver = Some(name);
+            }
+        } else if car.active_driver.is_none() {
+            car.active_driver = car
+                .entry
+                .drivers
+                .iter()
+                .find(|name| car.drivers.contains_key(*name))
+                .cloned();
+        }
+
+        if let Some(driver) = car.active_driver.clone() {
+            let changed = car
+                .stints
+                .last()
+                .is_none_or(|stint| stint.driver != driver);
+            if changed {
+                let (start_checkpoint, start_at_ms) = if car.stints.is_empty() {
+                    (0, session_started_at_ms)
+                } else {
+                    (car.total_checkpoints, now_ms)
+                };
+                car.stints.push(DriverStint {
+                    driver,
+                    start_checkpoint,
+                    start_at_ms,
+                });
+            }
+        }
+
+        let mut pit = false;
+        let mut pit_at = 0;
+        for driver in car.drivers.values() {
+            if now_ms.saturating_sub(driver.seen_at_ms) < FRESH_DRIVER_WINDOW_MS && driver.in_pit {
+                pit = true;
+                if driver.pit_since_ms > 0 && (pit_at == 0 || driver.pit_since_ms < pit_at) {
+                    pit_at = driver.pit_since_ms;
+                }
+            }
+        }
+
+        if pit && !car.in_pit {
+            if car
+                .pending_pit_exit_ms
+                .is_some_and(|exit| now_ms.saturating_sub(exit) < PIT_GRACE_MS)
+            {
+                car.in_pit = true;
+                car.pit_since_ms = car.pending_pit_start_ms;
+                car.pending_pit_exit_ms = None;
+            } else {
+                car.pending_pit_exit_ms = None;
+                car.in_pit = true;
+                car.pit_since_ms = if pit_at > 0 { pit_at } else { now_ms };
+            }
+        } else if !pit && car.in_pit {
+            car.in_pit = false;
+            car.pending_pit_exit_ms = Some(now_ms);
+            car.pending_pit_start_ms = car.pit_since_ms;
+        }
+
+        if !pit && !car.in_pit {
+            if let Some(exit_at) = car.pending_pit_exit_ms {
+                if now_ms.saturating_sub(exit_at) >= PIT_GRACE_MS {
+                    let duration = exit_at.saturating_sub(car.pending_pit_start_ms);
+                    if duration >= MIN_COUNTED_PIT_STOP_MS {
+                        car.pit_stops += 1;
+                        events.push(EngineEvent::PitStopCompleted {
+                            car_number: car.entry.number,
+                            stop_number: car.pit_stops,
+                            duration_ms: duration,
+                        });
+                    }
+                    car.pending_pit_exit_ms = None;
+                    car.pending_pit_start_ms = 0;
+                }
+            }
+        }
+    }
+
+    pub fn apply_speed(
+        &mut self,
+        input: SpeedInput,
+        now_ms: i64,
+    ) -> Result<(), EngineError> {
+        if !input.speed.is_finite()
+            || !input.rpm.is_finite()
+            || !input.fuel.is_finite()
+            || !input.health.is_finite()
+            || !input.odo.is_finite()
+        {
+            return Err(EngineError::InvalidVehicleSample);
+        }
+
+        let number = if input.car > 0 {
+            input.car
+        } else {
+            self.driver_to_car
+                .get(input.name.trim())
+                .copied()
+                .ok_or_else(|| EngineError::UnknownDriver(input.name.clone()))?
+        };
+        let car = self
+            .cars
+            .get_mut(&number)
+            .ok_or(EngineError::UnknownCar(number))?;
+        let driver_name = if input.car > 0 {
+            car.driver_at(now_ms)
+                .or_else(|| car.active_driver.clone())
+                .unwrap_or_else(|| input.name.clone())
+        } else {
+            input.name.clone()
+        };
+        if !car.entry.drivers.contains(&driver_name) {
+            return Err(EngineError::UnknownDriver(driver_name));
+        }
+
+        let speed_mph = input.speed.max(0.0) * METRES_PER_SECOND_TO_MPH;
+        let driver = car.drivers.entry(driver_name.clone()).or_default();
+        if speed_mph > 5.0 {
+            driver.move_at_ms = now_ms;
+        }
+        driver.seen_at_ms = now_ms;
+        car.speed_mph = speed_mph;
+        car.vehicles.insert(
+            driver_name,
+            VehicleState {
+                sample: input,
+                seen_at_ms: now_ms,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn apply_lap_panel(
+        &mut self,
+        input: LapPanelInput,
+        now_ms: i64,
+    ) -> Result<(), EngineError> {
+        let name = input.name.trim();
+        let number = self
+            .driver_to_car
+            .get(name)
+            .copied()
+            .ok_or_else(|| EngineError::UnknownDriver(name.to_owned()))?;
+        let car = self.cars.get_mut(&number).ok_or(EngineError::UnknownCar(number))?;
+        car.lap_panels.insert(
+            name.to_owned(),
+            LapPanelState {
+                sample: input,
+                seen_at_ms: now_ms,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn apply_game_lap(
+        &mut self,
+        input: LapDoneInput,
+        now_ms: i64,
+    ) -> Result<GameLap, EngineError> {
+        if !(1..=10_000).contains(&input.lap)
+            || !(3_000..=3_600_000).contains(&input.time)
+            || input.at <= 0
+            || input.at > now_ms.saturating_add(2_000)
+            || now_ms.saturating_sub(input.at) > 6 * 3_600_000
+        {
+            return Err(EngineError::InvalidLapCompletion);
+        }
+
+        let (number, driver_name) = if input.car > 0 {
+            let car = self.cars.get(&input.car).ok_or(EngineError::UnknownCar(input.car))?;
+            let driver = if input.at > 0 {
+                car.driver_at(input.at)
+            } else {
+                None
+            }
+            .or_else(|| car.active_driver.clone())
+            .or_else(|| (!input.name.trim().is_empty()).then(|| input.name.trim().to_owned()))
+            .ok_or_else(|| EngineError::UnknownDriver(input.name.clone()))?;
+            (input.car, driver)
+        } else {
+            let driver = input.name.trim().to_owned();
+            let number = self
+                .driver_to_car
+                .get(&driver)
+                .copied()
+                .ok_or_else(|| EngineError::UnknownDriver(driver.clone()))?;
+            (number, driver)
+        };
+
+        let car = self.cars.get_mut(&number).ok_or(EngineError::UnknownCar(number))?;
+        if !car.entry.drivers.contains(&driver_name) {
+            return Err(EngineError::UnknownDriver(driver_name));
+        }
+        let lap = GameLap {
+            driver: driver_name.clone(),
+            lap: input.lap,
+            time_ms: input.time,
+            at_ms: input.at,
+        };
+        car.game_laps
+            .entry(driver_name)
+            .or_default()
+            .insert(input.lap, lap.clone());
+        Ok(lap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roster() -> Vec<CarEntry> {
+        vec![CarEntry {
+            number: 7,
+            class_name: "GT3".to_owned(),
+            team: "Synthetic Team".to_owned(),
+            drivers: vec!["DRIVER_A".to_owned(), "DRIVER_B".to_owned()],
+        }]
+    }
+
+    fn row(name: &str, checkpoints: i32, x: f64, in_pit: bool, pit_since: i64) -> TelemetryRow {
+        TelemetryRow {
+            name: name.to_owned(),
+            checkpoints,
+            time_diff: 0.0,
+            in_pit,
+            pit_since,
+            t: 0,
+            position: Position { x, y: 10.0, z: 0.0 },
+        }
+    }
+
+    fn engine() -> RaceEngine {
+        RaceEngine::new(roster(), 40, 1_000).unwrap()
+    }
+
+    #[test]
+    fn driver_swap_preserves_car_progress_and_creates_new_stint() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 10, 200.0, false, 0)], 2_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 10);
+
+        engine.apply_snapshot(&[row("DRIVER_B", 0, 300.0, false, 0)], 6_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 10);
+        engine.apply_snapshot(&[row("DRIVER_B", 5, 400.0, false, 0)], 7_000, true);
+
+        let car = engine.car(7).unwrap();
+        assert_eq!(car.total_checkpoints, 15);
+        assert_eq!(car.active_driver.as_deref(), Some("DRIVER_B"));
+        assert_eq!(car.stints.len(), 2);
+        assert_eq!(car.stints[0].start_at_ms, 1_000);
+        assert_eq!(car.stints[1].start_checkpoint, 10);
+    }
+
+    #[test]
+    fn lower_checkpoint_within_stale_window_is_ignored_then_becomes_new_stint() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 10, 100.0, false, 0)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 3, 110.0, false, 0)], 3_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 10);
+
+        engine.apply_snapshot(&[row("DRIVER_A", 3, 120.0, false, 0)], 5_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 13);
+    }
+
+    #[test]
+    fn large_counter_jump_resynchronizes_without_fabricating_progress() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 600, 200.0, false, 0)], 2_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 0);
+        engine.apply_snapshot(&[row("DRIVER_A", 601, 210.0, false, 0)], 3_000, true);
+        assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
+    }
+
+    #[test]
+    fn pit_reentry_inside_grace_is_one_visit_and_long_stops_are_counted() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 1_000)], 1_000, true);
+        assert!(engine.car(7).unwrap().in_pit);
+
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 12_000, true);
+        assert!(engine.car(7).unwrap().pit_shown(13_000));
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 15_000)], 15_000, true);
+        assert!(engine.car(7).unwrap().in_pit);
+        assert_eq!(engine.car(7).unwrap().pit_since_value(), 1_000);
+
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 30_000, true);
+        let events = engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 34_000, true);
+        assert_eq!(engine.car(7).unwrap().pit_stops, 1);
+        assert_eq!(
+            events,
+            vec![EngineEvent::PitStopCompleted {
+                car_number: 7,
+                stop_number: 1,
+                duration_ms: 29_000,
+            }]
+        );
+    }
+
+    #[test]
+    fn game_lap_is_attributed_to_driver_active_at_event_timestamp() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 1_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 1, 150.0, false, 0)], 2_000, true);
+        engine.apply_snapshot(&[row("DRIVER_B", 0, 200.0, false, 0)], 5_000, true);
+        engine.apply_snapshot(&[row("DRIVER_B", 1, 250.0, false, 0)], 6_000, true);
+
+        let lap = engine
+            .apply_game_lap(
+                LapDoneInput {
+                    name: String::new(),
+                    car: 7,
+                    lap: 1,
+                    time: 90_000,
+                    at: 3_000,
+                },
+                6_000,
+            )
+            .unwrap();
+        assert_eq!(lap.driver, "DRIVER_A");
+        assert_eq!(engine.car(7).unwrap().best_game_lap_ms("DRIVER_A"), Some(90_000));
+    }
+
+    #[test]
+    fn speed_and_lap_panel_samples_are_attached_to_the_correct_driver() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, false, 0)], 1_000, true);
+        engine
+            .apply_speed(
+                SpeedInput {
+                    name: String::new(),
+                    car: 7,
+                    speed: 50.0,
+                    rpm: 0.8,
+                    gear: "5".to_owned(),
+                    fuel: 0.6,
+                    health: 1.0,
+                    engine: true,
+                    lights: 0,
+                    left: false,
+                    right: false,
+                    belt: true,
+                    locked: false,
+                    odo: 1.0,
+                },
+                2_000,
+            )
+            .unwrap();
+        engine
+            .apply_lap_panel(
+                LapPanelInput {
+                    name: "DRIVER_A".to_owned(),
+                    last: 90_000,
+                    best: 89_000,
+                    basis: "game".to_owned(),
+                    ..LapPanelInput::default()
+                },
+                2_000,
+            )
+            .unwrap();
+
+        let car = engine.car(7).unwrap();
+        assert!(car.vehicles.contains_key("DRIVER_A"));
+        assert_eq!(car.lap_panels["DRIVER_A"].sample.best, 89_000);
+    }
+
+    #[test]
+    fn roster_rejects_duplicate_driver_identity() {
+        let entries = vec![
+            CarEntry {
+                number: 1,
+                class_name: "GT3".to_owned(),
+                team: "A".to_owned(),
+                drivers: vec!["SHARED".to_owned()],
+            },
+            CarEntry {
+                number: 2,
+                class_name: "GT4".to_owned(),
+                team: "B".to_owned(),
+                drivers: vec!["SHARED".to_owned()],
+            },
+        ];
+        assert_eq!(
+            RaceEngine::new(entries, 40, 0).unwrap_err(),
+            EngineError::DuplicateDriver("SHARED".to_owned())
+        );
+    }
+}
