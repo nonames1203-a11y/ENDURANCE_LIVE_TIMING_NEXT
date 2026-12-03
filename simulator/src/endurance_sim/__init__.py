@@ -1,0 +1,1 @@
+"""Endurance race simulation utilities."""
