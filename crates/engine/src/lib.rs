@@ -46,17 +46,27 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidCheckpointRate => formatter.write_str("checkpoints per lap must be 1..=60"),
+            Self::InvalidCheckpointRate => {
+                formatter.write_str("checkpoints per lap must be 1..=60")
+            },
             Self::EmptyRoster => formatter.write_str("race roster must contain at least one car"),
             Self::InvalidCarNumber(number) => write!(formatter, "invalid car number {number}"),
             Self::DuplicateCarNumber(number) => write!(formatter, "duplicate car number {number}"),
             Self::InvalidClass(number) => write!(formatter, "car {number} has no class"),
-            Self::InvalidDriver(number) => write!(formatter, "car {number} has an invalid driver roster"),
-            Self::DuplicateDriver(name) => write!(formatter, "driver {name} is assigned to multiple cars"),
+            Self::InvalidDriver(number) => {
+                write!(formatter, "car {number} has an invalid driver roster")
+            }
+            Self::DuplicateDriver(name) => {
+                write!(formatter, "driver {name} is assigned to multiple cars")
+            }
             Self::UnknownCar(number) => write!(formatter, "unknown car {number}"),
             Self::UnknownDriver(name) => write!(formatter, "unknown driver {name}"),
-            Self::InvalidVehicleSample => formatter.write_str("vehicle sample contains invalid numeric values"),
-            Self::InvalidLapCompletion => formatter.write_str("game lap completion is outside accepted ranges"),
+            Self::InvalidVehicleSample => {
+                formatter.write_str("vehicle sample contains invalid numeric values")
+            }
+            Self::InvalidLapCompletion => {
+                formatter.write_str("game lap completion is outside accepted ranges")
+            }
         }
     }
 }
@@ -80,8 +90,7 @@ pub struct DriverProgress {
 
 impl DriverProgress {
     fn total_checkpoints(&self) -> i64 {
-        self.accumulated_checkpoints
-            + i64::from(self.last_checkpoint)
+        self.accumulated_checkpoints + i64::from(self.last_checkpoint)
             - i64::from(self.base_checkpoint)
     }
 }
@@ -405,8 +414,8 @@ impl RaceEngine {
                     if elapsed > 0 && elapsed <= MAX_POSITION_SAMPLE_GAP_MS {
                         let distance = (row.position.x - previous_position.x)
                             .hypot(row.position.y - previous_position.y);
-                        let speed_mph = distance / (elapsed as f64 / 1_000.0)
-                            * METRES_PER_SECOND_TO_MPH;
+                        let speed_mph =
+                            distance / (elapsed as f64 / 1_000.0) * METRES_PER_SECOND_TO_MPH;
                         car.speed_mph = speed_mph;
                         if speed_mph > 5.0 {
                             driver.move_at_ms = now_ms;
@@ -439,7 +448,13 @@ impl RaceEngine {
         let mut events = Vec::new();
         for number in touched {
             if let Some(car) = self.cars.get_mut(&number) {
-                Self::update_car_progress(car, self.session_started_at_ms, now_ms, running, &mut events);
+                Self::update_car_progress(
+                    car,
+                    self.session_started_at_ms,
+                    now_ms,
+                    running,
+                    &mut events,
+                );
             }
         }
         events
@@ -519,10 +534,7 @@ impl RaceEngine {
         }
 
         if let Some(driver) = car.active_driver.clone() {
-            let changed = car
-                .stints
-                .last()
-                .is_none_or(|stint| stint.driver != driver);
+            let changed = car.stints.last().is_none_or(|stint| stint.driver != driver);
             if changed {
                 let (start_checkpoint, start_at_ms) = if car.stints.is_empty() {
                     (0, session_started_at_ms)
@@ -578,11 +590,7 @@ impl RaceEngine {
         }
     }
 
-    pub fn apply_speed(
-        &mut self,
-        input: SpeedInput,
-        now_ms: i64,
-    ) -> Result<(), EngineError> {
+    pub fn apply_speed(&mut self, input: SpeedInput, now_ms: i64) -> Result<(), EngineError> {
         if input.car < 0
             || !input.speed.is_finite()
             || !input.rpm.is_finite()
@@ -645,7 +653,10 @@ impl RaceEngine {
             .get(name)
             .copied()
             .ok_or_else(|| EngineError::UnknownDriver(name.to_owned()))?;
-        let car = self.cars.get_mut(&number).ok_or(EngineError::UnknownCar(number))?;
+        let car = self
+            .cars
+            .get_mut(&number)
+            .ok_or(EngineError::UnknownCar(number))?;
         car.lap_panels.insert(
             name.to_owned(),
             LapPanelState {
@@ -672,7 +683,10 @@ impl RaceEngine {
         }
 
         let (number, driver_name) = if input.car > 0 {
-            let car = self.cars.get(&input.car).ok_or(EngineError::UnknownCar(input.car))?;
+            let car = self
+                .cars
+                .get(&input.car)
+                .ok_or(EngineError::UnknownCar(input.car))?;
             let driver = if input.at > 0 {
                 car.driver_at(input.at)
             } else {
@@ -825,7 +839,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lap.driver, "DRIVER_A");
-        assert_eq!(engine.car(7).unwrap().best_game_lap_ms("DRIVER_A"), Some(90_000));
+        assert_eq!(
+            engine.car(7).unwrap().best_game_lap_ms("DRIVER_A"),
+            Some(90_000)
+        );
     }
 
     #[test]
