@@ -3,7 +3,6 @@ from pathlib import Path
 
 from endurance_sim.race import RaceSimulator, TrackPath, load_race_config
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
