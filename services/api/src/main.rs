@@ -204,7 +204,7 @@ async fn validate_speed(Json(payload): Json<Value>) -> Response {
     let valid_identity = input.car > 0
         || (!name.is_empty() && name.chars().count() <= 40);
     let valid_values = input.car >= 0
-        && (name.is_empty() || name.chars().count() <= 40)
+        && (input.car > 0 || name.chars().count() <= 40)
         && input.speed.is_finite()
         && input.rpm.is_finite()
         && input.fuel.is_finite()
@@ -269,7 +269,7 @@ async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
     let valid_name = !name.is_empty() && name.chars().count() <= 40;
     let valid = input.car >= 0
         && (valid_name || car_attribution)
-        && (name.is_empty() || name.chars().count() <= 40)
+        && (name.is_empty() || name.chars().count() <= 40 || car_attribution)
         && (1..=10_000).contains(&input.lap)
         && (3_000..=3_600_000).contains(&input.time)
         && input.at <= now + 2_000
