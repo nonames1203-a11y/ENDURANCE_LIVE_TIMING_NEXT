@@ -37,7 +37,10 @@ def test_generates_legacy_telemetry_speed_and_game_lap_payloads(tmp_path):
     pit_frame = frames[10]
     assert pit_frame["telemetry"][0]["inPit"] is True
     assert pit_frame["speed"][0]["speed"] == 0
+    assert pit_frame["speed"][0]["rpm"] == 0
     assert frames[0]["speed"][0]["car"] == 1
+    assert frames[0]["speed"][0]["rpm"] > 0
+    assert frames[12]["speed"][0]["fuel"] == 1.0
     assert any(frame["lapdone"] for frame in frames)
     lap_event = next(event for frame in frames for event in frame["lapdone"])
     assert {"name", "car", "lap", "time", "at"} <= lap_event.keys()
@@ -59,7 +62,7 @@ def test_generates_time_gap_and_respects_track_bounds():
         assert min(point[1] for point in track.points) - 1 <= y <= max(point[1] for point in track.points) + 1
 
 
-def test_rejects_duplicate_car_numbers_and_overlapping_pit_stops(tmp_path):
+def test_rejects_duplicate_car_numbers(tmp_path):
     config = {
         "duration_seconds": 10,
         "sample_interval_ms": 1000,
