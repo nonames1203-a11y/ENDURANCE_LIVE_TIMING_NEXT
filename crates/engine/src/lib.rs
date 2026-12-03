@@ -24,6 +24,8 @@ const METRES_PER_SECOND_TO_MPH: f64 = 2.236_936_292_054_4;
 pub struct CarEntry {
     pub number: i32,
     pub class_name: String,
+    /// Lower values indicate faster classes, matching the event's admin class order.
+    pub class_rank: i32,
     pub team: String,
     pub drivers: Vec<String>,
 }
@@ -123,11 +125,63 @@ pub struct GameLap {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HazardKind {
+    Stopped,
+    Spin,
+    Slow,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlueFlagState {
+    pub active: bool,
+    pub since_ms: i64,
+    pub last_seen_ms: i64,
+    pub infractions: u8,
+    pub last_infraction_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hazard {
+    pub car_number: i32,
+    pub x: f64,
+    pub y: f64,
+    pub kind: HazardKind,
+    pub level: u8,
+    pub since_ms: i64,
+    pub moving_since_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEvent {
     PitStopCompleted {
         car_number: i32,
         stop_number: u32,
         duration_ms: i64,
+    },
+    YellowHazardRaised {
+        car_number: i32,
+        kind: HazardKind,
+        level: u8,
+    },
+    YellowHazardCleared {
+        car_number: i32,
+    },
+    YellowFlagApplied {
+        car_number: i32,
+        level: u8,
+    },
+    BlueFlagStarted {
+        car_number: i32,
+    },
+    BlueFlagCleared {
+        car_number: i32,
+    },
+    BlueFlagIgnored {
+        car_number: i32,
+        infraction: u8,
+    },
+    BlueFlagPenalty {
+        car_number: i32,
     },
 }
 
@@ -149,7 +203,16 @@ pub struct CarProgress {
     pub last_seen_at_ms: i64,
     pub position: Option<Position>,
     pub speed_mph: f64,
+    pub velocity_x: f64,
+    pub velocity_y: f64,
     pub time_diff_ms: f64,
+    pub stopped_since_ms: i64,
+    pub slow_since_ms: i64,
+    pub fast_at_ms: i64,
+    pub yellow_at_ms: i64,
+    pub yellow_level: u8,
+    pub blue_flag: BlueFlagState,
+    pub blue_approach_at_ms: i64,
     pub vehicles: BTreeMap<String, VehicleState>,
     pub lap_panels: BTreeMap<String, LapPanelState>,
     pub game_laps: BTreeMap<String, BTreeMap<i32, GameLap>>,
@@ -174,7 +237,16 @@ impl CarProgress {
             last_seen_at_ms: 0,
             position: None,
             speed_mph: 0.0,
+            velocity_x: 0.0,
+            velocity_y: 0.0,
             time_diff_ms: 0.0,
+            stopped_since_ms: 0,
+            slow_since_ms: 0,
+            fast_at_ms: 0,
+            yellow_at_ms: 0,
+            yellow_level: 0,
+            blue_flag: BlueFlagState::default(),
+            blue_approach_at_ms: 0,
             vehicles: BTreeMap::new(),
             lap_panels: BTreeMap::new(),
             game_laps: BTreeMap::new(),
@@ -194,6 +266,14 @@ impl CarProgress {
             || self
                 .pending_pit_exit_ms
                 .is_some_and(|exit| now_ms.saturating_sub(exit) < PIT_GRACE_MS)
+    }
+
+    pub fn yellow_active(&self, now_ms: i64) -> bool {
+        self.yellow_at_ms > 0 && now_ms.saturating_sub(self.yellow_at_ms) < 2_000
+    }
+
+    pub fn blue_approach_active(&self, now_ms: i64) -> bool {
+        self.blue_approach_at_ms > 0 && now_ms.saturating_sub(self.blue_approach_at_ms) <= 2_000
     }
 
     pub fn pit_since_value(&self) -> i64 {
@@ -235,6 +315,7 @@ pub struct RaceEngine {
     session_started_at_ms: i64,
     cars: BTreeMap<i32, CarProgress>,
     driver_to_car: HashMap<String, i32>,
+    hazards: BTreeMap<i32, Hazard>,
 }
 
 impl RaceEngine {
@@ -264,7 +345,7 @@ impl RaceEngine {
             if cars.contains_key(&entry.number) {
                 return Err(EngineError::DuplicateCarNumber(entry.number));
             }
-            if entry.class_name.trim().is_empty() {
+            if entry.class_name.trim().is_empty() || entry.class_rank < 0 {
                 return Err(EngineError::InvalidClass(entry.number));
             }
             if !(1..=12).contains(&entry.drivers.len())
@@ -290,6 +371,7 @@ impl RaceEngine {
             session_started_at_ms,
             cars,
             driver_to_car,
+            hazards: BTreeMap::new(),
         })
     }
 
@@ -311,6 +393,7 @@ impl RaceEngine {
             let entry = car.entry.clone();
             *car = CarProgress::new(entry);
         }
+        self.hazards.clear();
     }
 
     pub fn car_for_driver(&self, driver: &str) -> Option<i32> {
@@ -735,6 +818,7 @@ mod tests {
         vec![CarEntry {
             number: 7,
             class_name: "GT3".to_owned(),
+            class_rank: 0,
             team: "Synthetic Team".to_owned(),
             drivers: vec!["DRIVER_A".to_owned(), "DRIVER_B".to_owned()],
         }]
@@ -967,12 +1051,14 @@ mod tests {
             CarEntry {
                 number: 1,
                 class_name: "GT3".to_owned(),
+                class_rank: 0,
                 team: "A".to_owned(),
                 drivers: vec!["SHARED".to_owned()],
             },
             CarEntry {
                 number: 2,
                 class_name: "GT4".to_owned(),
+                class_rank: 1,
                 team: "B".to_owned(),
                 drivers: vec!["SHARED".to_owned()],
             },
