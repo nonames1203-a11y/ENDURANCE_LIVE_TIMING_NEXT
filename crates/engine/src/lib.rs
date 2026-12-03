@@ -296,6 +296,14 @@ impl RaceEngine {
         self.cars.values()
     }
 
+    pub fn reset_session(&mut self, session_started_at_ms: i64) {
+        self.session_started_at_ms = session_started_at_ms;
+        for car in self.cars.values_mut() {
+            let entry = car.entry.clone();
+            *car = CarProgress::new(entry);
+        }
+    }
+
     pub fn car_for_driver(&self, driver: &str) -> Option<i32> {
         self.driver_to_car.get(driver).copied()
     }
@@ -437,6 +445,24 @@ impl RaceEngine {
         events
     }
 
+    fn complete_pending_pit_stop(
+        car: &mut CarProgress,
+        exit_at_ms: i64,
+        events: &mut Vec<EngineEvent>,
+    ) {
+        let duration = exit_at_ms.saturating_sub(car.pending_pit_start_ms);
+        if duration >= MIN_COUNTED_PIT_STOP_MS {
+            car.pit_stops += 1;
+            events.push(EngineEvent::PitStopCompleted {
+                car_number: car.entry.number,
+                stop_number: car.pit_stops,
+                duration_ms: duration,
+            });
+        }
+        car.pending_pit_exit_ms = None;
+        car.pending_pit_start_ms = 0;
+    }
+
     fn update_car_progress(
         car: &mut CarProgress,
         session_started_at_ms: i64,
@@ -523,15 +549,17 @@ impl RaceEngine {
         }
 
         if pit && !car.in_pit {
-            if car
-                .pending_pit_exit_ms
-                .is_some_and(|exit| now_ms.saturating_sub(exit) < PIT_GRACE_MS)
-            {
-                car.in_pit = true;
-                car.pit_since_ms = car.pending_pit_start_ms;
-                car.pending_pit_exit_ms = None;
+            if let Some(exit_at) = car.pending_pit_exit_ms {
+                if now_ms.saturating_sub(exit_at) < PIT_GRACE_MS {
+                    car.in_pit = true;
+                    car.pit_since_ms = car.pending_pit_start_ms;
+                    car.pending_pit_exit_ms = None;
+                } else {
+                    Self::complete_pending_pit_stop(car, exit_at, events);
+                    car.in_pit = true;
+                    car.pit_since_ms = if pit_at > 0 { pit_at } else { now_ms };
+                }
             } else {
-                car.pending_pit_exit_ms = None;
                 car.in_pit = true;
                 car.pit_since_ms = if pit_at > 0 { pit_at } else { now_ms };
             }
@@ -544,17 +572,7 @@ impl RaceEngine {
         if !pit && !car.in_pit {
             if let Some(exit_at) = car.pending_pit_exit_ms {
                 if now_ms.saturating_sub(exit_at) >= PIT_GRACE_MS {
-                    let duration = exit_at.saturating_sub(car.pending_pit_start_ms);
-                    if duration >= MIN_COUNTED_PIT_STOP_MS {
-                        car.pit_stops += 1;
-                        events.push(EngineEvent::PitStopCompleted {
-                            car_number: car.entry.number,
-                            stop_number: car.pit_stops,
-                            duration_ms: duration,
-                        });
-                    }
-                    car.pending_pit_exit_ms = None;
-                    car.pending_pit_start_ms = 0;
+                    Self::complete_pending_pit_stop(car, exit_at, events);
                 }
             }
         }
