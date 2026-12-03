@@ -22,7 +22,7 @@ def _is_local(host: str | None) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return address.is_loopback or address.is_private
+    return address.is_loopback
 
 
 def _post(base_url: str, path: str, payload: Any, token: str, timeout: float) -> None:
