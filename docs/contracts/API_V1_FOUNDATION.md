@@ -6,7 +6,7 @@ Status: foundation-only; not a production compatibility contract yet.
 
 - `GET /healthz`: process liveness. Returns `status=ok`, service name and implementation marker.
 - `GET /api/v1/meta`: reports API version, whether an ingest key is configured, persistence state and migration stage.
-- `POST /api/v1/telemetry`: reserved ingest path. Requires `Authorization: Bearer <INGEST_KEY>`; body limit is 256 KiB. It deliberately returns `501 ingest_not_migrated` after authentication until schema, validation, durability and legacy parity are implemented.
+- `POST /api/v1/telemetry`: reserved ingest path. Requires `Authorization: Bearer <INGEST_KEY>` and accepts the legacy raw JSON array of telemetry rows (`name`, `checkpoints`, `timeDiff`, `inPit`, `pitSince`, `t`, `position{x,y,z}`). Maximum 256 rows and 256 KiB per request. It validates row identity, finite coordinates/timing and checkpoint range, then deliberately returns `501 ingest_not_migrated` until persistence, engine parity and durability are implemented. Invalid shapes return 400; excess rows return 413.
 
 ## Compatibility requirements before production routing
 
