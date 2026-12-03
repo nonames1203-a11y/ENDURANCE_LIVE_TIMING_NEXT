@@ -227,6 +227,36 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    fn telemetry_row(name: &str) -> Value {
+        serde_json::json!({
+            "name": name,
+            "checkpoints": 0,
+            "timeDiff": 0.0,
+            "inPit": false,
+            "pitSince": 0,
+            "t": 0,
+            "position": {"x": 1.0, "y": 2.0, "z": 3.0}
+        })
+    }
+
+    async fn post_telemetry(payload: Value) -> axum::response::Response {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn health_endpoint_is_live() {
         let response = app(AppState::default())
@@ -255,7 +285,7 @@ mod tests {
                     .method("POST")
                     .uri("/api/v1/telemetry")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"cars":[]}"#))
+                    .body(Body::from(serde_json::json!([telemetry_row("DRIVER_A")]).to_string()))
                     .unwrap(),
             )
             .await
@@ -264,26 +294,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn telemetry_is_not_claimed_as_migrated() {
-        let state = AppState {
-            ingest_key: Some(Arc::from("test-secret")),
-        };
-        let response = app(state)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/telemetry")
-                    .header("content-type", "application/json")
-                    .header("authorization", "Bearer test-secret")
-                    .body(Body::from(r#"{"cars":[]}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+    async fn legacy_telemetry_array_is_validated_but_not_claimed_as_migrated() {
+        let response = post_telemetry(serde_json::json!([telemetry_row("DRIVER_A")])).await;
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["error"], "ingest_not_migrated");
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_object_payload_instead_of_legacy_array() {
+        let response = post_telemetry(serde_json::json!({"cars": []})).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_empty_snapshot() {
+        let response = post_telemetry(serde_json::json!([])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_more_than_256_rows() {
+        let rows = (0..257)
+            .map(|index| telemetry_row(&format!("DRIVER_{index}")))
+            .collect::<Vec<_>>();
+        let response = post_telemetry(serde_json::Value::Array(rows)).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_invalid_checkpoint_and_duplicate_driver_rows() {
+        let mut invalid = telemetry_row("DRIVER_A");
+        invalid["checkpoints"] = serde_json::json!(-1);
+        let response = post_telemetry(serde_json::json!([invalid])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let duplicate = telemetry_row("DRIVER_A");
+        let response = post_telemetry(serde_json::json!([duplicate.clone(), duplicate])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
