@@ -175,10 +175,13 @@ async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
 }
 
 fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> Response {
@@ -241,7 +244,9 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
         && (0..=hour).contains(&input.best)
         && (0..=hour).contains(&input.frozen)
         && (input.cur_start == 0
-            || (input.cur_start <= now + 2_000 && now - input.cur_start <= hour));
+            || (input.cur_start > 0
+                && input.cur_start <= now + 2_000
+                && now.saturating_sub(input.cur_start) <= hour));
     if !valid {
         return api_error(
             StatusCode::BAD_REQUEST,
@@ -272,8 +277,9 @@ async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
         && (name.is_empty() || name.chars().count() <= 40 || car_attribution)
         && (1..=10_000).contains(&input.lap)
         && (3_000..=3_600_000).contains(&input.time)
+        && input.at > 0
         && input.at <= now + 2_000
-        && now - input.at <= 6 * 3_600_000;
+        && now.saturating_sub(input.at) <= 6 * 3_600_000;
     if !valid {
         return api_error(
             StatusCode::BAD_REQUEST,
@@ -547,6 +553,13 @@ mod tests {
         let response = post_ingest(
             "/api/v1/lap",
             serde_json::json!({"name": "DRIVER_A", "last": 3_700_000}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({"name": "DRIVER_A", "curStart": i64::MIN}),
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
