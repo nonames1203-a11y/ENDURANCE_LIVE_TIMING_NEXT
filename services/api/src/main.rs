@@ -488,7 +488,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-
     #[tokio::test]
     async fn speed_contract_accepts_legacy_car_number_payload() {
         let response = post_ingest(
