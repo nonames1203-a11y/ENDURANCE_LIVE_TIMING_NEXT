@@ -1,5 +1,5 @@
-from pathlib import Path
 import json
+from pathlib import Path
 
 from endurance_sim.race import RaceSimulator, TrackPath, load_race_config
 
