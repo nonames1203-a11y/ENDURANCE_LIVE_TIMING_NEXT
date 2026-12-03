@@ -103,12 +103,15 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
     cars: list[CarConfig] = []
     seen_names: set[str] = set()
     seen_numbers: set[int] = set()
+    seen_drivers: set[str] = set()
     for item in raw_cars:
         if not isinstance(item, dict):
             raise ValueError("each car must be an object")
-        name = str(item.get("name", "")).strip()
+        raw_name = item.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
         number = int(item.get("number", 0))
-        class_name = str(item.get("class", "")).strip()
+        raw_class = item.get("class")
+        class_name = raw_class.strip() if isinstance(raw_class, str) else ""
         speed = float(item.get("speed_mps", 0))
         offset = float(item.get("start_offset_units", 0))
         drivers_raw = item.get("drivers", [])
@@ -124,9 +127,11 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
             raise ValueError(f"car {number} start_offset_units must be non-negative")
         if not isinstance(drivers_raw, list) or not 1 <= len(drivers_raw) <= 12:
             raise ValueError(f"car {number} must have 1-12 drivers")
-        drivers = tuple(str(driver).strip() for driver in drivers_raw)
-        if any(not driver or len(driver) > 40 for driver in drivers):
-            raise ValueError(f"car {number} driver names must be 1-40 characters")
+        drivers = tuple(driver.strip() if isinstance(driver, str) else "" for driver in drivers_raw)
+        if any(not driver or len(driver) > 40 for driver in drivers) or len(set(drivers)) != len(drivers):
+            raise ValueError(f"car {number} driver names must be unique and 1-40 characters")
+        if any(driver in seen_drivers for driver in drivers):
+            raise ValueError(f"car {number} contains a driver already assigned to another car")
         swap_seconds = float(item.get("driver_swap_seconds", 0))
         if not math.isfinite(swap_seconds) or swap_seconds < 0:
             raise ValueError(f"car {number} driver_swap_seconds must be non-negative")
@@ -135,6 +140,8 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
             raise ValueError(f"car {number} pit_stops must be an array")
         stops: list[PitStop] = []
         for stop in stops_raw:
+            if not isinstance(stop, dict):
+                raise ValueError(f"car {number} pit stop must be an object")
             at = float(stop.get("at_seconds", -1))
             length = float(stop.get("duration_seconds", 0))
             if not math.isfinite(at) or not math.isfinite(length) or at < 0 or length <= 0:
@@ -162,6 +169,7 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
         )
         seen_names.add(name)
         seen_numbers.add(number)
+        seen_drivers.update(drivers)
     return RaceConfig(round(float(duration) * 1000), interval, checkpoints, tuple(cars))
 
 
@@ -169,6 +177,9 @@ class RaceSimulator:
     def __init__(self, track: TrackPath, config: RaceConfig):
         self.track = track
         self.config = config
+        for car in config.cars:
+            if car.start_offset_units >= track.length:
+                raise ValueError(f"car {car.number} start_offset_units must be shorter than the track")
         self.driver_laps: dict[str, int] = {}
         self.last_lap_at: dict[int, int] = {}
         self.last_global_lap: dict[int, int] = {
@@ -325,7 +336,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         count = write_scenario(args.track, args.config, args.output, args.duration_seconds)
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
         print(f"simulation failed: {error}", file=sys.stderr)
         return 2
     print(json.dumps({"frames_written": count, "output": str(args.output), "offline_only": True}))
