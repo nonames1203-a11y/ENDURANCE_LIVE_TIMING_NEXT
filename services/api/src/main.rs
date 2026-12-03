@@ -363,7 +363,7 @@ mod tests {
         })
     }
 
-    async fn post_telemetry(payload: Value) -> axum::response::Response {
+    async fn post_ingest(path: &str, payload: Value) -> axum::response::Response {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
         };
@@ -371,7 +371,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/telemetry")
+                    .uri(path)
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer test-secret")
                     .body(Body::from(payload.to_string()))
@@ -379,6 +379,10 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    async fn post_telemetry(payload: Value) -> axum::response::Response {
+        post_ingest("/api/v1/telemetry", payload).await
     }
 
     #[tokio::test]
@@ -480,6 +484,117 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+
+    #[tokio::test]
+    async fn speed_contract_accepts_legacy_car_number_payload() {
+        let response = post_ingest(
+            "/api/v1/speed",
+            serde_json::json!({
+                "name": "",
+                "car": 7,
+                "speed": 52.4,
+                "rpm": 0.82,
+                "gear": "5",
+                "fuel": 0.7,
+                "health": 1.0,
+                "engine": true,
+                "lights": 1,
+                "left": false,
+                "right": false,
+                "belt": true,
+                "locked": false,
+                "odo": 12.5
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn speed_contract_rejects_missing_identity_and_non_finite_values() {
+        let response = post_ingest("/api/v1/speed", serde_json::json!({"speed": 52.0})).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = post_ingest(
+            "/api/v1/speed",
+            serde_json::json!({"name": "DRIVER_A", "speed": "fast"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn lap_panel_contract_validates_game_source_and_time_ranges() {
+        let now = now_ms();
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "car": 7,
+                "last": 91000,
+                "best": 89000,
+                "curStart": now - 2000,
+                "frozen": 0,
+                "delta": -150,
+                "basis": "game"
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({"name": "DRIVER_A", "last": 3_700_000}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn game_lap_contract_accepts_driver_and_car_attribution() {
+        let now = now_ms();
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "car": 0,
+                "lap": 1,
+                "time": 91000,
+                "at": now
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "",
+                "car": 7,
+                "lap": 2,
+                "time": 90500,
+                "at": now
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn game_lap_contract_rejects_invalid_lap_duration() {
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "lap": 1,
+                "time": 2000,
+                "at": now_ms()
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
