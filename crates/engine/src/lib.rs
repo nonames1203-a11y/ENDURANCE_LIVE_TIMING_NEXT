@@ -4,7 +4,7 @@
 //! legacy Go engine's endurance checkpoint aggregation and can be tested independently
 //! before the API adapter is allowed to mutate live race state.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use endurance_domain::{LapDoneInput, LapPanelInput, Position, SpeedInput, TelemetryRow};
@@ -67,7 +67,7 @@ impl std::error::Error for EngineError {}
 pub struct DriverProgress {
     pub last_checkpoint: i32,
     pub base_checkpoint: i32,
-    pub accumulated_checkpoints: i32,
+    pub accumulated_checkpoints: i64,
     pub high_water_at_ms: i64,
     pub move_at_ms: i64,
     pub seen_at_ms: i64,
@@ -80,7 +80,7 @@ pub struct DriverProgress {
 
 impl DriverProgress {
     fn total_checkpoints(&self) -> i64 {
-        i64::from(self.accumulated_checkpoints)
+        self.accumulated_checkpoints
             + i64::from(self.last_checkpoint)
             - i64::from(self.base_checkpoint)
     }
@@ -216,6 +216,7 @@ impl CarProgress {
             .find(|stint| stint.start_at_ms <= at_ms)
             .map(|stint| stint.driver.clone())
             .or_else(|| self.active_driver.clone())
+            .or_else(|| self.entry.drivers.first().cloned())
     }
 }
 
@@ -242,7 +243,12 @@ impl RaceEngine {
 
         let mut cars = BTreeMap::new();
         let mut driver_to_car = HashMap::new();
-        for entry in entries {
+        for mut entry in entries {
+            entry.class_name = entry.class_name.trim().to_owned();
+            entry.team = entry.team.trim().to_owned();
+            for driver in &mut entry.drivers {
+                *driver = driver.trim().to_owned();
+            }
             if !(1..=999).contains(&entry.number) {
                 return Err(EngineError::InvalidCarNumber(entry.number));
             }
@@ -311,32 +317,36 @@ impl RaceEngine {
             return Vec::new();
         }
 
-        let mut touched = HashSet::new();
+        let mut touched = BTreeSet::new();
         let mut seen_in_snapshot = HashSet::new();
 
         for row in rows.iter().take(MAX_TELEMETRY_ROWS) {
-            if row.name.trim().is_empty()
-                || row.name.chars().count() > 40
+            let name = row.name.trim();
+            if name.is_empty()
+                || name.chars().count() > 40
                 || !(0..=MAX_CHECKPOINT_INDEX).contains(&row.checkpoints)
-                || row.time_diff.is_finite().not()
+                || !row.time_diff.is_finite()
                 || !row.position.x.is_finite()
                 || !row.position.y.is_finite()
                 || !row.position.z.is_finite()
                 || row.pit_since < 0
                 || row.t < 0
-                || !seen_in_snapshot.insert(row.name.clone())
+                || !seen_in_snapshot.insert(name.to_owned())
             {
                 continue;
             }
 
-            let Some(number) = self.driver_to_car.get(&row.name).copied() else {
+            let Some(number) = self.driver_to_car.get(name).copied() else {
                 continue;
             };
             let Some(car) = self.cars.get_mut(&number) else {
                 continue;
             };
 
-            let driver = car.drivers.entry(row.name.clone()).or_default();
+            let driver = car.drivers.entry(name.to_owned()).or_default();
+            if driver.seen_at_ms > now_ms {
+                continue;
+            }
             driver.seen_at_ms = now_ms;
             let previous_checkpoint = if driver.initialized {
                 driver.last_checkpoint
@@ -440,7 +450,7 @@ impl RaceEngine {
             .map(DriverProgress::total_checkpoints)
             .sum::<i64>()
             .max(0)
-            .min(i64::from(MAX_CHECKPOINT_INDEX)) as i32;
+            .min(i64::from(i32::MAX)) as i32;
 
         if running && total > car.total_checkpoints {
             let previous = car.total_checkpoints;
@@ -459,6 +469,9 @@ impl RaceEngine {
 
         let mut active: Option<(String, i64)> = None;
         for (name, driver) in &car.drivers {
+            if driver.move_at_ms <= 0 {
+                continue;
+            }
             match &active {
                 Some((active_name, active_at))
                     if driver.move_at_ms < *active_at
@@ -552,7 +565,8 @@ impl RaceEngine {
         input: SpeedInput,
         now_ms: i64,
     ) -> Result<(), EngineError> {
-        if !input.speed.is_finite()
+        if input.car < 0
+            || !input.speed.is_finite()
             || !input.rpm.is_finite()
             || !input.fuel.is_finite()
             || !input.health.is_finite()
@@ -578,7 +592,7 @@ impl RaceEngine {
                 .or_else(|| car.active_driver.clone())
                 .unwrap_or_else(|| input.name.clone())
         } else {
-            input.name.clone()
+            input.name.trim().to_owned()
         };
         if !car.entry.drivers.contains(&driver_name) {
             return Err(EngineError::UnknownDriver(driver_name));
@@ -628,7 +642,8 @@ impl RaceEngine {
         input: LapDoneInput,
         now_ms: i64,
     ) -> Result<GameLap, EngineError> {
-        if !(1..=10_000).contains(&input.lap)
+        if input.car < 0
+            || !(1..=10_000).contains(&input.lap)
             || !(3_000..=3_600_000).contains(&input.time)
             || input.at <= 0
             || input.at > now_ms.saturating_add(2_000)
