@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, net::SocketAddr, sync::Arc};
+use std::{collections::HashSet, env, net::SocketAddr, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
 use axum::{
     Json, Router,
@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use endurance_domain::TelemetryRow;
+use endurance_domain::{LapDoneInput, LapPanelInput, SpeedInput, TelemetryRow};
 use serde::Serialize;
 use serde_json::Value;
 use tower_http::trace::TraceLayer;
@@ -174,9 +174,134 @@ async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
         .into_response()
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> Response {
+    (status, Json(ApiError { error, message })).into_response()
+}
+
+fn not_migrated(message: &'static str) -> Response {
+    api_error(StatusCode::NOT_IMPLEMENTED, "ingest_not_migrated", message)
+}
+
+async fn validate_speed(Json(payload): Json<Value>) -> Response {
+    let input: SpeedInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Speed payload must be a JSON object.",
+            );
+        }
+    };
+    let name = input.name.trim();
+    let valid_identity = input.car > 0
+        || (!name.is_empty() && name.chars().count() <= 40);
+    let valid_values = input.car >= 0
+        && (name.is_empty() || name.chars().count() <= 40)
+        && input.speed.is_finite()
+        && input.rpm.is_finite()
+        && input.fuel.is_finite()
+        && input.health.is_finite()
+        && input.odo.is_finite();
+    if !valid_identity || !valid_values {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_speed",
+            "Speed payload contains invalid identity or non-finite vehicle values.",
+        );
+    }
+    not_migrated("Vehicle telemetry validation is available; speed persistence is not migrated.")
+}
+
+async fn validate_lap(Json(payload): Json<Value>) -> Response {
+    let input: LapPanelInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Lap panel payload must be a JSON object.",
+            );
+        }
+    };
+    let now = now_ms();
+    let hour = 3_600_000_i64;
+    let name = input.name.trim();
+    let valid = !name.is_empty()
+        && name.chars().count() <= 40
+        && input.car >= 0
+        && (0..=hour).contains(&input.last)
+        && (0..=hour).contains(&input.best)
+        && (0..=hour).contains(&input.frozen)
+        && (input.cur_start == 0
+            || (input.cur_start <= now + 2_000 && now - input.cur_start <= hour));
+    if !valid {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_lap_panel",
+            "Lap panel identity, lap times or current-lap timestamp are invalid.",
+        );
+    }
+    not_migrated("Lap panel validation is available; lap history persistence is not migrated.")
+}
+
+async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
+    let input: LapDoneInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Lap completion payload must be a JSON object.",
+            );
+        }
+    };
+    let now = now_ms();
+    let name = input.name.trim();
+    let car_attribution = input.car > 0 && input.at > 0 && input.at <= now + 2_000;
+    let valid_name = !name.is_empty() && name.chars().count() <= 40;
+    let valid = input.car >= 0
+        && (valid_name || car_attribution)
+        && (name.is_empty() || name.chars().count() <= 40)
+        && (1..=10_000).contains(&input.lap)
+        && (3_000..=3_600_000).contains(&input.time)
+        && input.at <= now + 2_000
+        && now - input.at <= 6 * 3_600_000;
+    if !valid {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_lap_completion",
+            "Lap completion identity, lap number, duration or timestamp is invalid.",
+        );
+    }
+    not_migrated("Game lap validation is available; authoritative lap persistence is not migrated.")
+}
+
 fn app(state: AppState) -> Router {
     let ingest = Router::new()
-        .route("/api/v1/telemetry", post(validate_payload))
+        .route(
+            "/api/v1/telemetry",
+            post(validate_payload).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/api/v1/speed",
+            post(validate_speed).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/lap",
+            post(validate_lap).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/lapdone",
+            post(validate_lapdone).layer(DefaultBodyLimit::max(1 * 1024)),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_ingest_key,
@@ -186,7 +311,6 @@ fn app(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/v1/meta", get(meta))
         .merge(ingest)
-        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
