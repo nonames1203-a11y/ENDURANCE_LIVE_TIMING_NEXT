@@ -87,7 +87,7 @@ try {
         New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
     }
 
-    endurance-race-sim --track $resolvedTrack --config $resolvedConfig --output $scenarioFullPath --duration-seconds $SimulationSeconds
+    python -m endurance_sim.race --track $resolvedTrack --config $resolvedConfig --output $scenarioFullPath --duration-seconds $SimulationSeconds
     if ($LASTEXITCODE -ne 0) { throw "Pembuatan skenario race gagal." }
 
     $live = Invoke-RestMethod -Uri "$BaseUrl/api/public/live" -TimeoutSec 15
