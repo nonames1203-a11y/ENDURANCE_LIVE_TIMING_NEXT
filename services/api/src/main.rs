@@ -597,6 +597,43 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
+
+    #[tokio::test]
+    async fn speed_and_lapdone_routes_enforce_legacy_body_limits() {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        let speed_body = vec![b' '; 4 * 1024 + 1];
+        let speed_response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/speed")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(speed_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(speed_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let lapdone_body = vec![b' '; 1024 + 1];
+        let lapdone_response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/lapdone")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(lapdone_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lapdone_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
     #[tokio::test]
     async fn meta_discloses_unconfigured_persistence() {
         let response = app(AppState::default())
