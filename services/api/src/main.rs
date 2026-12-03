@@ -95,19 +95,33 @@ async fn require_ingest_key(
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let mut difference = left.len() ^ right.len();
     let max_len = left.len().max(right.len());
-    for index in 0..max_len {
-        let a = left.get(index).copied().unwrap_or_default();
-        let b = right.get(index).copied().unwrap_or_default();
+    let left_bytes = left.iter().copied().chain(std::iter::repeat(0));
+    let right_bytes = right.iter().copied().chain(std::iter::repeat(0));
+    for (a, b) in left_bytes.zip(right_bytes).take(max_len) {
         difference |= usize::from(a ^ b);
     }
     difference == 0
 }
 
-async fn validate_payload(Json(payload): Json<Value>) -> StatusCode {
+async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
     if payload.is_object() {
-        StatusCode::NOT_IMPLEMENTED
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiError {
+                error: "ingest_not_migrated",
+                message: "Telemetry persistence and domain parity are not implemented yet.",
+            }),
+        )
+            .into_response()
     } else {
-        StatusCode::BAD_REQUEST
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "invalid_payload",
+                message: "Telemetry payload must be a JSON object.",
+            }),
+        )
+            .into_response()
     }
 }
 
