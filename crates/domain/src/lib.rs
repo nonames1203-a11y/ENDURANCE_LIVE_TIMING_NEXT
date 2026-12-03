@@ -4,6 +4,27 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+fn deserialize_null_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_null_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Ord + Deserialize<'de>,
+    V: Deserialize<'de>,
+{
+    Ok(Option::<BTreeMap<K, V>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Flags {
@@ -17,6 +38,7 @@ pub struct Flags {
     pub start_system: bool,
     pub start_time: String,
     pub start_at: i64,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub slow_zones: Vec<i32>,
 }
 
@@ -62,7 +84,9 @@ pub struct Penalty {
     pub seconds: i32,
     pub reason: String,
     pub at: i64,
+    #[serde(skip_serializing_if = "is_false")]
     pub auto: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
 }
 
@@ -73,6 +97,7 @@ pub struct RaceControlMessage {
     pub at: i64,
     pub level: String,
     pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub event_key: String,
 }
 
@@ -219,6 +244,7 @@ pub struct Incident {
     pub at: i64,
     pub kind: String,
     pub text: String,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub names: Vec<String>,
     pub status: String,
     pub seconds: i32,
@@ -241,7 +267,9 @@ pub struct Entry {
     pub team: String,
     pub code: String,
     pub class_id: i32,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub drivers: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub roster: Vec<String>,
     pub logo: String,
     pub current: String,
@@ -252,15 +280,22 @@ pub struct Entry {
 pub struct Snapshot {
     pub flags: Flags,
     pub laps: Laps,
+    #[serde(default, deserialize_with = "deserialize_null_map")]
     pub drivers: BTreeMap<String, Driver>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub penalties: Vec<Penalty>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub rcm: Vec<RaceControlMessage>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub log: Vec<RaceControlMessage>,
     pub session: Session,
     pub live_display: LiveDisplay,
     pub rules: Rules,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub incidents: Vec<Incident>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub classes: Vec<ClassDef>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     pub entries: Vec<Entry>,
     pub next_id: i32,
 }
@@ -311,6 +346,17 @@ mod tests {
         assert_eq!(snapshot.rcm[0].text, "YELLOW");
         assert_eq!(snapshot.session.grace_sec, 90);
         assert_eq!(snapshot.live_display.default_preset, "full");
+    }
+
+    #[test]
+    fn accepts_null_legacy_collections_and_omits_omitempty_fields() {
+        let raw = r#"{"drivers":null,"penalties":[{"id":1,"auto":false,"kind":""}],"rcm":[{"id":2,"eventKey":""}]}"#;
+        let snapshot: Snapshot = serde_json::from_str(raw).unwrap();
+        assert!(snapshot.drivers.is_empty());
+        let value = serde_json::to_value(snapshot).unwrap();
+        assert!(value["penalties"][0].get("auto").is_none());
+        assert!(value["penalties"][0].get("kind").is_none());
+        assert!(value["rcm"][0].get("eventKey").is_none());
     }
 
     #[test]
