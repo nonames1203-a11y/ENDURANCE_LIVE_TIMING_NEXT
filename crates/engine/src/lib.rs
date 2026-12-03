@@ -48,7 +48,7 @@ impl fmt::Display for EngineError {
         match self {
             Self::InvalidCheckpointRate => {
                 formatter.write_str("checkpoints per lap must be 1..=60")
-            },
+            }
             Self::EmptyRoster => formatter.write_str("race roster must contain at least one car"),
             Self::InvalidCarNumber(number) => write!(formatter, "invalid car number {number}"),
             Self::DuplicateCarNumber(number) => write!(formatter, "duplicate car number {number}"),
@@ -706,7 +706,10 @@ impl RaceEngine {
             (number, driver)
         };
 
-        let car = self.cars.get_mut(&number).ok_or(EngineError::UnknownCar(number))?;
+        let car = self
+            .cars
+            .get_mut(&number)
+            .ok_or(EngineError::UnknownCar(number))?;
         if !car.entry.drivers.contains(&driver_name) {
             return Err(EngineError::UnknownDriver(driver_name));
         }
@@ -887,7 +890,6 @@ mod tests {
         assert!(car.vehicles.contains_key("DRIVER_A"));
         assert_eq!(car.lap_panels["DRIVER_A"].sample.best, 89_000);
     }
-
 
     #[test]
     fn late_pit_reentry_closes_previous_visit_before_starting_another() {
