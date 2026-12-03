@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{collections::HashSet, env, net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use endurance_domain::TelemetryRow;
 use serde::Serialize;
 use serde_json::Value;
 use tower_http::trace::TraceLayer;
@@ -104,25 +105,73 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
-    if payload.is_object() {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(ApiError {
-                error: "ingest_not_migrated",
-                message: "Telemetry persistence and domain parity are not implemented yet.",
-            }),
-        )
-            .into_response()
-    } else {
-        (
+    let rows: Vec<TelemetryRow> = match serde_json::from_value(payload) {
+        Ok(rows) => rows,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    error: "invalid_payload",
+                    message: "Telemetry payload must be a JSON array of valid telemetry rows.",
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    if rows.is_empty() {
+        return (
             StatusCode::BAD_REQUEST,
             Json(ApiError {
-                error: "invalid_payload",
-                message: "Telemetry payload must be a JSON object.",
+                error: "empty_payload",
+                message: "Telemetry snapshot must contain at least one row.",
             }),
         )
-            .into_response()
+            .into_response();
     }
+    if rows.len() > 256 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError {
+                error: "too_many_rows",
+                message: "Telemetry snapshot cannot contain more than 256 rows.",
+            }),
+        )
+            .into_response();
+    }
+
+    let mut names = HashSet::with_capacity(rows.len());
+    let valid = rows.iter().all(|row| {
+        !row.name.trim().is_empty()
+            && row.name.chars().count() <= 64
+            && names.insert(row.name.as_str())
+            && (0..=300_000).contains(&row.checkpoints)
+            && row.pit_since >= 0
+            && row.t >= 0
+            && row.time_diff.is_finite()
+            && row.position.x.is_finite()
+            && row.position.y.is_finite()
+            && row.position.z.is_finite()
+    });
+    if !valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "invalid_row",
+                message: "Telemetry rows contain invalid identity, checkpoint, time or coordinate values.",
+            }),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(ApiError {
+            error: "ingest_not_migrated",
+            message: "Telemetry persistence and domain parity are not implemented yet.",
+        }),
+    )
+        .into_response()
 }
 
 fn app(state: AppState) -> Router {
@@ -137,7 +186,7 @@ fn app(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/v1/meta", get(meta))
         .merge(ingest)
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -178,6 +227,36 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    fn telemetry_row(name: &str) -> Value {
+        serde_json::json!({
+            "name": name,
+            "checkpoints": 0,
+            "timeDiff": 0.0,
+            "inPit": false,
+            "pitSince": 0,
+            "t": 0,
+            "position": {"x": 1.0, "y": 2.0, "z": 3.0}
+        })
+    }
+
+    async fn post_telemetry(payload: Value) -> axum::response::Response {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn health_endpoint_is_live() {
         let response = app(AppState::default())
@@ -206,7 +285,9 @@ mod tests {
                     .method("POST")
                     .uri("/api/v1/telemetry")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"cars":[]}"#))
+                    .body(Body::from(
+                        serde_json::json!([telemetry_row("DRIVER_A")]).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -215,10 +296,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn telemetry_is_not_claimed_as_migrated() {
+    async fn legacy_telemetry_array_is_validated_but_not_claimed_as_migrated() {
+        let response = post_telemetry(serde_json::json!([telemetry_row("DRIVER_A")])).await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], "ingest_not_migrated");
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_object_payload_instead_of_legacy_array() {
+        let response = post_telemetry(serde_json::json!({"cars": []})).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_empty_snapshot() {
+        let response = post_telemetry(serde_json::json!([])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_more_than_256_rows() {
+        let rows = (0..257)
+            .map(|index| telemetry_row(&format!("DRIVER_{index}")))
+            .collect::<Vec<_>>();
+        let response = post_telemetry(serde_json::Value::Array(rows)).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_invalid_checkpoint_and_duplicate_driver_rows() {
+        let mut invalid = telemetry_row("DRIVER_A");
+        invalid["checkpoints"] = serde_json::json!(-1);
+        let response = post_telemetry(serde_json::json!([invalid])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let duplicate = telemetry_row("DRIVER_A");
+        let response = post_telemetry(serde_json::json!([duplicate.clone(), duplicate])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rejects_body_larger_than_legacy_limit() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
         };
+        let body = vec![b' '; 128 * 1024 + 1];
         let response = app(state)
             .oneshot(
                 Request::builder()
@@ -226,15 +350,12 @@ mod tests {
                     .uri("/api/v1/telemetry")
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer test-secret")
-                    .body(Body::from(r#"{"cars":[]}"#))
+                    .body(Body::from(body))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["error"], "ingest_not_migrated");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

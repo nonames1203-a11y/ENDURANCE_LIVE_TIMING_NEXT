@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+endurance-domain = { path = "../../crates/domain" }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
