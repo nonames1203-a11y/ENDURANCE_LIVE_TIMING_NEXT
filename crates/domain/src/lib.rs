@@ -315,6 +315,15 @@ mod tests {
     }
 
     #[test]
+    fn bundled_legacy_fixture_parses() {
+        let snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../../testdata/legacy_state_minimal.json"))
+                .unwrap();
+        assert_eq!(snapshot.session.status, "idle");
+        assert_eq!(snapshot.laps.total_laps, 5);
+    }
+
+    #[test]
     fn telemetry_position_uses_gta_coordinate_shape() {
         let row: TelemetryRow = serde_json::from_str(
             r#"{"name":"driver","checkpoints":12,"timeDiff":1500,"inPit":false,"position":{"x":1.25,"y":-2.5,"z":3.0}}"#,
