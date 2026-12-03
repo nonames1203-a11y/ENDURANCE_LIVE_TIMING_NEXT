@@ -302,7 +302,7 @@ fn app(state: AppState) -> Router {
         )
         .route(
             "/api/v1/lapdone",
-            post(validate_lapdone).layer(DefaultBodyLimit::max(1 * 1024)),
+            post(validate_lapdone).layer(DefaultBodyLimit::max(1024)),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
