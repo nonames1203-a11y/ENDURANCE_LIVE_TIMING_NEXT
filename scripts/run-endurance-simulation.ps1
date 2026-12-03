@@ -15,6 +15,13 @@ param(
     [switch]$AllowRemote
 )
 
+function ConvertTo-ProcessArgument([string]$Value) {
+    if ($Value -match '[\s"]') {
+        return '"' + $Value.Replace('"', '\"') + '"'
+    }
+    return $Value
+}
+
 $ErrorActionPreference = "Stop"
 $originalIngestKey = $env:INGEST_KEY
 $replayProcess = $null
@@ -34,6 +41,9 @@ try {
     }
     if ($DetailFraction -lt 0 -or $DetailFraction -gt 1) {
         throw "DetailFraction harus antara 0 dan 1."
+    }
+    if ($StatsViewers -lt 0 -or $StatsViewers -gt 2000) {
+        throw "StatsViewers harus antara 0 dan 2000."
     }
 
     $isLocal = $uri.Host -in @("localhost", "127.0.0.1", "::1")
@@ -70,6 +80,9 @@ try {
     $resolvedConfig = (Resolve-Path -LiteralPath $ConfigPath).Path
     $scenarioFullPath = [IO.Path]::GetFullPath($ScenarioPath)
     $artifactDir = Split-Path -Parent $scenarioFullPath
+    if ([string]::IsNullOrWhiteSpace($artifactDir)) {
+        $artifactDir = (Get-Location).Path
+    }
     if (-not (Test-Path $artifactDir)) {
         New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
     }
@@ -111,8 +124,10 @@ try {
     Write-Host "Target: $BaseUrl"
     Write-Host "Log dan ringkasan: $artifactDir"
 
-    $replayProcess = Start-Process -FilePath "python" -ArgumentList $replayArgs -PassThru -RedirectStandardOutput $replayLog -RedirectStandardError $replayError
-    $k6Process = Start-Process -FilePath "k6" -ArgumentList $k6Args -PassThru -RedirectStandardOutput $k6Log -RedirectStandardError $k6Error
+    $replayCommandLine = ($replayArgs | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join " "
+    $k6CommandLine = ($k6Args | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join " "
+    $replayProcess = Start-Process -FilePath "python" -ArgumentList $replayCommandLine -PassThru -RedirectStandardOutput $replayLog -RedirectStandardError $replayError
+    $k6Process = Start-Process -FilePath "k6" -ArgumentList $k6CommandLine -PassThru -RedirectStandardOutput $k6Log -RedirectStandardError $k6Error
 
     while (-not $replayProcess.HasExited -and -not $k6Process.HasExited) {
         Start-Sleep -Seconds 2
