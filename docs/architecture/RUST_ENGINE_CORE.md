@@ -16,6 +16,8 @@
 - Records driver stints and attributes a game lap to the driver active at the lap event timestamp.
 - Tracks speedometer samples and lap-panel snapshots by driver.
 - Merges pit-lane re-entry within the grace window, counts completed visits only after the minimum duration, and emits a typed pit-stop event.
+- Detects stopped, spin and prolonged-slow hazards; maintains yellow hazard zones, single/double-yellow levels, nearby-car yellow state and recovery clearing.
+- Detects Blue Flags for lapped cars and faster classes, tracks the faster car's approach, records 15-second ignored-flag infractions, emits the third-strike penalty event, and decays the count after 10 minutes. Blue Flag evaluation is suppressed during neutralization and timed sessions.
 - Supports explicit session reset without deleting the event roster.
 
 ## Preserved constants
@@ -37,8 +39,8 @@
 
 - No persistence or crash recovery.
 - No transactional session/lap/penalty journal.
-- No sector timing, classification/gap calculation, track-limit penalties, Blue Flag, Yellow Flag, safety car, red flag, steward decisions or Race Control parity yet.
+- No collision/health-damage/wrong-way hazard detection, track-distance projection for yellow zones, sector timing, classification/gap calculation, track-limit penalties, safety-car/red-flag state machine, steward decision persistence or complete Race Control parity yet.
 - No API route invokes this engine yet.
 - No production traffic has been sent to this crate.
 
-The next gates are golden tests against captured Go engine fixtures, hazard/flag parity, read-model projections, durable event journaling and only then shadow traffic against an isolated staging deployment.
+The next gates are golden tests against captured Go engine fixtures, collision/damage and track-limit parity, read-model projections, durable event journaling, API integration and only then shadow traffic against an isolated staging deployment.
