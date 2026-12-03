@@ -20,6 +20,14 @@ const MAX_PIT_AGE_MS: i64 = 30 * 60 * 1_000;
 const MAX_POSITION_SAMPLE_GAP_MS: i64 = 5_000;
 const METRES_PER_SECOND_TO_MPH: f64 = 2.236_936_292_054_4;
 
+fn hazard_priority(kind: &HazardKind) -> u8 {
+    match kind {
+        HazardKind::Slow => 1,
+        HazardKind::Spin => 2,
+        HazardKind::Stopped => 3,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CarEntry {
     pub number: i32,
@@ -124,7 +132,7 @@ pub struct GameLap {
     pub at_ms: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HazardKind {
     Stopped,
     Spin,
@@ -794,23 +802,30 @@ impl RaceEngine {
                         );
                     }
                 }
-            } else if let Some(hazard) = self.hazards.get_mut(number) {
+            } else if self.hazards.contains_key(number) {
                 if car.in_pit || car.finished || !active {
                     self.hazards.remove(number);
                     continue;
                 }
-                let resume_threshold = match hazard.kind {
+                let Some((kind, moving_since)) = self
+                    .hazards
+                    .get(number)
+                    .map(|hazard| (hazard.kind, hazard.moving_since_ms))
+                else {
+                    continue;
+                };
+                let resume_threshold = match kind {
                     HazardKind::Stopped => 9.0,
                     HazardKind::Spin | HazardKind::Slow => 22.0,
                 };
                 if car.speed_mph > resume_threshold {
-                    if hazard.moving_since_ms == 0 {
-                        hazard.moving_since_ms = now_ms;
-                    }
-                    if now_ms.saturating_sub(hazard.moving_since_ms) >= 1_500 {
+                    let moving_since = if moving_since == 0 { now_ms } else { moving_since };
+                    if now_ms.saturating_sub(moving_since) >= 1_500 {
                         self.hazards.remove(number);
+                    } else if let Some(hazard) = self.hazards.get_mut(number) {
+                        hazard.moving_since_ms = moving_since;
                     }
-                } else {
+                } else if let Some(hazard) = self.hazards.get_mut(number) {
                     hazard.moving_since_ms = 0;
                     hazard.x = x;
                     hazard.y = y;
