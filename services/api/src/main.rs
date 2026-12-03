@@ -1,0 +1,255 @@
+use std::{env, net::SocketAddr, sync::Arc};
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, State},
+    http::{Request, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Serialize;
+use serde_json::Value;
+use tower_http::trace::TraceLayer;
+
+#[derive(Clone, Default)]
+struct AppState {
+    ingest_key: Option<Arc<str>>,
+}
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+    service: &'static str,
+    implementation: &'static str,
+}
+
+#[derive(Serialize)]
+struct ApiMeta {
+    api_version: &'static str,
+    ingest_enabled: bool,
+    persistence: &'static str,
+    migration_stage: &'static str,
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: &'static str,
+    message: &'static str,
+}
+
+async fn healthz() -> Json<Health> {
+    Json(Health {
+        status: "ok",
+        service: "endurance-api",
+        implementation: "rust-foundation",
+    })
+}
+
+async fn meta(State(state): State<AppState>) -> Json<ApiMeta> {
+    Json(ApiMeta {
+        api_version: "v1-foundation",
+        ingest_enabled: state.ingest_key.is_some(),
+        persistence: "not_configured",
+        migration_stage: "foundation_only",
+    })
+}
+
+async fn require_ingest_key(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(expected) = state.ingest_key.as_deref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiError {
+                error: "ingest_not_configured",
+                message: "INGEST_KEY is not configured.",
+            }),
+        )
+            .into_response();
+    };
+
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+
+    if supplied.is_none_or(|value| !constant_time_eq(value.as_bytes(), expected.as_bytes())) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiError {
+                error: "unauthorized",
+                message: "A valid bearer ingest token is required.",
+            }),
+        )
+            .into_response();
+    }
+
+    next.run(request).await
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut difference = left.len() ^ right.len();
+    let max_len = left.len().max(right.len());
+    let left_bytes = left.iter().copied().chain(std::iter::repeat(0));
+    let right_bytes = right.iter().copied().chain(std::iter::repeat(0));
+    for (a, b) in left_bytes.zip(right_bytes).take(max_len) {
+        difference |= usize::from(a ^ b);
+    }
+    difference == 0
+}
+
+async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
+    if payload.is_object() {
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiError {
+                error: "ingest_not_migrated",
+                message: "Telemetry persistence and domain parity are not implemented yet.",
+            }),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "invalid_payload",
+                message: "Telemetry payload must be a JSON object.",
+            }),
+        )
+            .into_response()
+    }
+}
+
+fn app(state: AppState) -> Router {
+    let ingest = Router::new()
+        .route("/api/v1/telemetry", post(validate_payload))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_ingest_key,
+        ));
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/v1/meta", get(meta))
+        .merge(ingest)
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "endurance_api=info,tower_http=info".into()),
+        )
+        .init();
+
+    let state = AppState {
+        ingest_key: env::var("INGEST_KEY")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(Arc::<str>::from),
+    };
+    let address: SocketAddr = env::var("BIND_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8080".to_owned())
+        .parse()
+        .expect("BIND_ADDR must be a valid socket address");
+
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .expect("failed to bind API listener");
+    tracing::info!(%address, "Rust foundation API listening");
+    axum::serve(listener, app(state))
+        .await
+        .expect("API server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn health_endpoint_is_live() {
+        let response = app(AppState::default())
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn telemetry_requires_authentication() {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"cars":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn telemetry_is_not_claimed_as_migrated() {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(r#"{"cars":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], "ingest_not_migrated");
+    }
+
+    #[tokio::test]
+    async fn meta_discloses_unconfigured_persistence() {
+        let response = app(AppState::default())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/meta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["persistence"], "not_configured");
+    }
+}
