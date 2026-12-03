@@ -608,8 +608,19 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
 
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "lap": 1,
+                "time": 91000,
+                "at": i64::MIN
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     #[tokio::test]
     async fn speed_and_lapdone_routes_enforce_legacy_body_limits() {
