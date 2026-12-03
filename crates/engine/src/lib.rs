@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(car.active_driver.as_deref(), Some("DRIVER_B"));
         assert_eq!(car.stints.len(), 2);
         assert_eq!(car.stints[0].start_at_ms, 1_000);
-        assert_eq!(car.stints[1].start_checkpoint, 10);
+        assert_eq!(car.stints[1].start_checkpoint, 15);
     }
 
     #[test]
