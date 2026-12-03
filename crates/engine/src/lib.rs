@@ -500,6 +500,10 @@ impl RaceEngine {
                         let speed_mph =
                             distance / (elapsed as f64 / 1_000.0) * METRES_PER_SECOND_TO_MPH;
                         car.speed_mph = speed_mph;
+                        if distance > 0.4 {
+                            car.velocity_x = (row.position.x - previous_position.x) / distance;
+                            car.velocity_y = (row.position.y - previous_position.y) / distance;
+                        }
                         if speed_mph > 5.0 {
                             driver.move_at_ms = now_ms;
                         }
@@ -538,6 +542,28 @@ impl RaceEngine {
                     running,
                     &mut events,
                 );
+                if car.in_pit {
+                    car.stopped_since_ms = 0;
+                    car.slow_since_ms = 0;
+                } else {
+                    if car.speed_mph < 2.5 {
+                        if car.stopped_since_ms == 0 {
+                            car.stopped_since_ms = now_ms;
+                        }
+                    } else {
+                        car.stopped_since_ms = 0;
+                    }
+                    if car.speed_mph < 12.0 {
+                        if car.slow_since_ms == 0 {
+                            car.slow_since_ms = now_ms;
+                        }
+                    } else {
+                        car.slow_since_ms = 0;
+                    }
+                    if car.speed_mph >= 50.0 {
+                        car.fast_at_ms = now_ms;
+                    }
+                }
             }
         }
         events
