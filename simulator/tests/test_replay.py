@@ -67,3 +67,13 @@ def test_remote_backend_requires_explicit_opt_in():
     assert not replay._is_local("10.0.0.4")
     assert not replay._is_local("race.example.com")
     assert not replay._is_local("8.8.8.8")
+
+def test_replay_function_refuses_remote_target_without_opt_in(tmp_path):
+    scenario = tmp_path / "empty.jsonl"
+    scenario.write_text("", encoding="utf-8")
+    try:
+        replay.replay_scenario(scenario, "https://8.8.8.8", "token")
+    except ValueError as error:
+        assert "explicit allow_remote" in str(error)
+    else:
+        raise AssertionError("remote replay must require explicit opt-in")
