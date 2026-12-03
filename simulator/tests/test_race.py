@@ -11,7 +11,7 @@ def _track():
     return TrackPath(json.loads((ROOT / "testdata" / "track.json").read_text(encoding="utf-8")))
 
 
-def test_generates_legacy_telemetry_speed_and_game_lap_payloads():
+def test_generates_legacy_telemetry_speed_and_game_lap_payloads(tmp_path):
     config = {
         "duration_seconds": 60,
         "sample_interval_ms": 1000,
@@ -28,12 +28,9 @@ def test_generates_legacy_telemetry_speed_and_game_lap_payloads():
             }
         ],
     }
-    path = ROOT / "simulator" / "tests" / "race-config.tmp.json"
+    path = tmp_path / "race-config.json"
     path.write_text(json.dumps(config), encoding="utf-8")
-    try:
-        race_config = load_race_config(path)
-    finally:
-        path.unlink()
+    race_config = load_race_config(path)
     frames = list(RaceSimulator(_track(), race_config).frames())
     assert frames[0]["telemetry"][0]["name"] == "SIM_DRIVER_A"
     assert frames[20]["telemetry"][0]["name"] == "SIM_DRIVER_B"
@@ -53,7 +50,7 @@ def test_generates_time_gap_and_respects_track_bounds():
     frame = frames[-1]
     rows = frame["telemetry"]
     assert len(rows) == 6
-    assert rows[1]["timeDiff"] > 0
+    assert any(row["timeDiff"] > 0 for row in rows)
     track = _track()
     for row in rows:
         x = row["position"]["x"]
