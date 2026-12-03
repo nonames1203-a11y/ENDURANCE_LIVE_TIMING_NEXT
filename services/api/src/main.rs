@@ -186,7 +186,7 @@ fn app(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/v1/meta", get(meta))
         .merge(ingest)
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -333,6 +333,28 @@ mod tests {
         let duplicate = telemetry_row("DRIVER_A");
         let response = post_telemetry(serde_json::json!([duplicate.clone(), duplicate])).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+
+    #[tokio::test]
+    async fn telemetry_rejects_body_larger_than_legacy_limit() {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        let body = vec![b' '; 128 * 1024 + 1];
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
