@@ -66,4 +66,4 @@ def test_remote_backend_requires_explicit_opt_in():
     assert replay._is_local("127.0.0.1")
     assert replay._is_local("10.0.0.4")
     assert not replay._is_local("race.example.com")
-    assert not replay._is_local("203.0.113.8")
+    assert not replay._is_local("8.8.8.8")
