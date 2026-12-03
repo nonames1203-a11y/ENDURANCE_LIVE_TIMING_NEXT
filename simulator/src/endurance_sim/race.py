@@ -57,6 +57,27 @@ class TrackPath:
         self.length = self.lengths[-1]
         if self.length <= 0:
             raise ValueError("track path length must be positive")
+        self.corner_factors: list[float] = []
+        for index, point in enumerate(self.points):
+            previous = self.points[index - 1]
+            following = self.points[(index + 1) % len(self.points)]
+            incoming = (point[0] - previous[0], point[1] - previous[1])
+            outgoing = (following[0] - point[0], following[1] - point[1])
+            incoming_length = math.hypot(*incoming)
+            outgoing_length = math.hypot(*outgoing)
+            if incoming_length == 0 or outgoing_length == 0:
+                factor = 1.0
+            else:
+                cosine = (
+                    incoming[0] * outgoing[0] + incoming[1] * outgoing[1]
+                ) / (incoming_length * outgoing_length)
+                angle = math.acos(max(-1.0, min(1.0, cosine)))
+                factor = 1.0 - 0.25 * angle / math.pi
+            self.corner_factors.append(factor)
+        mean_factor = sum(self.corner_factors) / len(self.corner_factors)
+        self.corner_factors = [
+            min(1.18, max(0.72, factor / mean_factor)) for factor in self.corner_factors
+        ]
         self.pit_cumulative = [0.0]
         for index in range(1, len(self.pit_points)):
             self.pit_cumulative.append(
@@ -73,6 +94,15 @@ class TrackPath:
         segment_length = self.lengths[index + 1] - self.lengths[index]
         fraction = 0.0 if segment_length <= 0 else (target - self.lengths[index]) / segment_length
         return self._interpolate(self.points[index], self.points[(index + 1) % len(self.points)], fraction)
+
+    def speed_factor_at(self, distance: float) -> float:
+        target = distance % self.length
+        index = min(bisect.bisect_right(self.lengths, target) - 1, len(self.points) - 1)
+        segment_length = self.lengths[index + 1] - self.lengths[index]
+        fraction = 0.0 if segment_length <= 0 else (target - self.lengths[index]) / segment_length
+        first = self.corner_factors[index]
+        second = self.corner_factors[(index + 1) % len(self.corner_factors)]
+        return first + (second - first) * fraction
 
     def pit_position_at(self, fraction: float) -> tuple[float, float]:
         if len(self.pit_points) < 2 or self.pit_cumulative[-1] <= 0:
@@ -190,6 +220,12 @@ class RaceSimulator:
         self.last_global_lap: dict[int, int] = {
             car.number: math.floor(car.start_offset_units / track.length) for car in config.cars
         }
+        self.car_distance = {car.number: car.start_offset_units for car in config.cars}
+        self.last_elapsed = {car.number: 0 for car in config.cars}
+        self.last_driving_ms = {car.number: 0 for car in config.cars}
+        self.service_distance = {car.number: car.start_offset_units for car in config.cars}
+        self.stint_index = {car.number: -1 for car in config.cars}
+        self.stint_baseline_cp = {car.number: 0 for car in config.cars}
 
     @staticmethod
     def _pit_state(car: CarConfig, elapsed_ms: int) -> tuple[bool, int, float]:
@@ -206,32 +242,59 @@ class RaceSimulator:
             stopped += max(0, min(elapsed_ms, stop.at_ms + stop.duration_ms) - stop.at_ms)
         return max(0, elapsed_ms - stopped)
 
+    def _integrate_distance(self, car: CarConfig, delta_ms: int) -> None:
+        if delta_ms <= 0:
+            return
+        steps = max(1, math.ceil(delta_ms / 100))
+        step_seconds = delta_ms / steps / 1000
+        distance = self.car_distance[car.number]
+        for _ in range(steps):
+            speed = car.speed_mps * self.track.speed_factor_at(distance)
+            distance += speed * step_seconds
+        self.car_distance[car.number] = distance
+
+    def _advance_car(self, car: CarConfig, elapsed_ms: int) -> None:
+        number = car.number
+        previous_elapsed = self.last_elapsed[number]
+        if elapsed_ms < previous_elapsed:
+            raise ValueError("simulation frames must be generated in chronological order")
+        driving_cursor = self.last_driving_ms[number]
+        boundaries: list[tuple[int, bool]] = []
+        for stop in car.pit_stops:
+            end = stop.at_ms + stop.duration_ms
+            if previous_elapsed < stop.at_ms <= elapsed_ms:
+                boundaries.append((stop.at_ms, False))
+            if previous_elapsed < end <= elapsed_ms:
+                boundaries.append((end, True))
+        for boundary, is_service_complete in sorted(boundaries):
+            driving_at_boundary = self._driving_ms(car, boundary)
+            self._integrate_distance(car, driving_at_boundary - driving_cursor)
+            driving_cursor = driving_at_boundary
+            if is_service_complete:
+                self.service_distance[number] = self.car_distance[number]
+        driving_now = self._driving_ms(car, elapsed_ms)
+        self._integrate_distance(car, driving_now - driving_cursor)
+        self.last_driving_ms[number] = driving_now
+        self.last_elapsed[number] = elapsed_ms
+
     def _state(self, car: CarConfig, elapsed_ms: int) -> dict[str, Any]:
+        self._advance_car(car, elapsed_ms)
         pit, pit_since, pit_fraction = self._pit_state(car, elapsed_ms)
-        driving_ms = self._driving_ms(car, elapsed_ms)
-        distance = car.start_offset_units + car.speed_mps * driving_ms / 1000
+        distance = self.car_distance[car.number]
         global_cp = math.floor(distance / self.track.length * self.config.checkpoints_per_lap)
-        if car.driver_swap_ms > 0:
-            stint_index = elapsed_ms // car.driver_swap_ms
-        else:
-            stint_index = 0
+        stint_index = elapsed_ms // car.driver_swap_ms if car.driver_swap_ms > 0 else 0
         driver = car.drivers[stint_index % len(car.drivers)]
-        stint_start_ms = stint_index * car.driver_swap_ms
-        stint_start_driving_ms = self._driving_ms(car, stint_start_ms)
-        stint_start_distance = car.start_offset_units + car.speed_mps * stint_start_driving_ms / 1000
-        baseline_cp = math.floor(stint_start_distance / self.track.length * self.config.checkpoints_per_lap)
-        driver_cp = max(0, global_cp - baseline_cp)
+        if self.stint_index[car.number] != stint_index:
+            self.stint_index[car.number] = stint_index
+            self.stint_baseline_cp[car.number] = global_cp
+        driver_cp = max(0, global_cp - self.stint_baseline_cp[car.number])
         if pit:
             x, y = self.track.pit_position_at(pit_fraction)
             speed = 0.0
         else:
             x, y = self.track.position_at(distance)
-            speed = car.speed_mps
-        last_service_driving_ms = 0
-        for stop in car.pit_stops:
-            if elapsed_ms >= stop.at_ms + stop.duration_ms:
-                last_service_driving_ms = self._driving_ms(car, stop.at_ms + stop.duration_ms)
-        distance_since_service = car.speed_mps * max(0, driving_ms - last_service_driving_ms) / 1000
+            speed = car.speed_mps * self.track.speed_factor_at(distance)
+        distance_since_service = max(0.0, distance - self.service_distance[car.number])
         fuel = max(0.0, 1.0 - distance_since_service / (self.track.length * car.fuel_laps))
         return {
             "car": car,
@@ -278,7 +341,7 @@ class RaceSimulator:
                     "name": "",
                     "car": car.number,
                     "speed": round(speed_mps, 3),
-                    "rpm": 0.0 if state["pit"] else min(9000.0, 1500.0 + car.speed_mps * 85.0),
+                    "rpm": 0.0 if state["pit"] else min(9000.0, 1500.0 + speed_mps * 85.0),
                     "gear": "N" if state["pit"] else "5",
                     "fuel": round(state["fuel"], 4),
                     "health": 1.0,
@@ -288,7 +351,7 @@ class RaceSimulator:
                     "right": False,
                     "belt": True,
                     "locked": False,
-                    "odo": round(distance / 1609.344, 4),
+                    "odo": round(max(0.0, distance - car.start_offset_units) / 1609.344, 4),
                 }
             )
 
