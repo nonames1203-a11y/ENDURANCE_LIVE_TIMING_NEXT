@@ -181,8 +181,14 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        let auto = Rule { mode: "auto".into(), seconds: 5 };
-        let review = Rule { mode: "review".into(), seconds: 5 };
+        let auto = Rule {
+            mode: "auto".into(),
+            seconds: 5,
+        };
+        let review = Rule {
+            mode: "review".into(),
+            seconds: 5,
+        };
         Self {
             jump_start: auto.clone(),
             blue_flag: auto,
@@ -191,7 +197,10 @@ impl Default for Rules {
             collision: review.clone(),
             track_limits: review.clone(),
             fcy_speed: review.clone(),
-            slow_zone: Rule { mode: "off".into(), seconds: 5 },
+            slow_zone: Rule {
+                mode: "off".into(),
+                seconds: 5,
+            },
             pit_speed: review,
             track_half_m: 10.0,
             tl_threshold: 3,
