@@ -67,7 +67,8 @@
       "start_offset_units": 450,
       "drivers": ["SIM_TCR_02_A", "SIM_TCR_02_B"],
       "driver_swap_seconds": 1800,
-      "pit_stops": [{"at_seconds": 2900, "duration_seconds": 45}, {"at_seconds": 6500, "duration_seconds": 45}]
+      "pit_stops": [{"at_seconds": 2900, "duration_seconds": 45}, {"at_seconds": 6500, "duration_seconds": 45}],
+      "on_track_stops": [{"at_seconds": 4200, "duration_seconds": 15}]
     }
   ]
 }

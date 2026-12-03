@@ -33,6 +33,7 @@ class CarConfig:
     driver_swap_ms: int
     fuel_laps: float
     pit_stops: tuple[PitStop, ...]
+    on_track_stops: tuple[PitStop, ...]
     z: float
 
 
@@ -184,8 +185,23 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
                 raise ValueError(f"car {number} has an invalid pit stop")
             stops.append(PitStop(round(at * 1000), round(length * 1000)))
         stops.sort(key=lambda stop: stop.at_ms)
-        if any(a.at_ms + a.duration_ms > b.at_ms for a, b in itertools.pairwise(stops)):
-            raise ValueError(f"car {number} pit stops may not overlap")
+
+        track_stops_raw = item.get("on_track_stops", [])
+        if not isinstance(track_stops_raw, list):
+            raise TypeError(f"car {number} on_track_stops must be an array")
+        track_stops: list[PitStop] = []
+        for stop in track_stops_raw:
+            if not isinstance(stop, dict):
+                raise TypeError(f"car {number} on-track stop must be an object")
+            at = float(stop.get("at_seconds", -1))
+            length = float(stop.get("duration_seconds", 0))
+            if not math.isfinite(at) or not math.isfinite(length) or at < 0 or length <= 0:
+                raise ValueError(f"car {number} has an invalid on-track stop")
+            track_stops.append(PitStop(round(at * 1000), round(length * 1000)))
+        track_stops.sort(key=lambda stop: stop.at_ms)
+        all_stops = sorted([*stops, *track_stops], key=lambda stop: stop.at_ms)
+        if any(a.at_ms + a.duration_ms > b.at_ms for a, b in itertools.pairwise(all_stops)):
+            raise ValueError(f"car {number} pit and on-track stops may not overlap")
         z = float(item.get("z", 0))
         if not math.isfinite(z):
             raise ValueError(f"car {number} z coordinate must be finite")
@@ -201,6 +217,7 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
                 driver_swap_ms=round(swap_seconds * 1000),
                 fuel_laps=fuel_laps,
                 pit_stops=tuple(stops),
+                on_track_stops=tuple(track_stops),
                 z=z,
             )
         )
@@ -240,7 +257,7 @@ class RaceSimulator:
     @staticmethod
     def _driving_ms(car: CarConfig, elapsed_ms: int) -> int:
         stopped = 0
-        for stop in car.pit_stops:
+        for stop in (*car.pit_stops, *car.on_track_stops):
             stopped += max(0, min(elapsed_ms, stop.at_ms + stop.duration_ms) - stop.at_ms)
         return max(0, elapsed_ms - stopped)
 
@@ -268,6 +285,12 @@ class RaceSimulator:
                 boundaries.append((stop.at_ms, False))
             if previous_elapsed < end <= elapsed_ms:
                 boundaries.append((end, True))
+        for stop in car.on_track_stops:
+            end = stop.at_ms + stop.duration_ms
+            if previous_elapsed < stop.at_ms <= elapsed_ms:
+                boundaries.append((stop.at_ms, False))
+            if previous_elapsed < end <= elapsed_ms:
+                boundaries.append((end, False))
         for boundary, is_service_complete in sorted(boundaries):
             driving_at_boundary = self._driving_ms(car, boundary)
             self._integrate_distance(car, driving_at_boundary - driving_cursor)
@@ -279,9 +302,16 @@ class RaceSimulator:
         self.last_driving_ms[number] = driving_now
         self.last_elapsed[number] = elapsed_ms
 
+    def _track_stop_state(self, car: CarConfig, elapsed_ms: int) -> bool:
+        return any(
+            stop.at_ms <= elapsed_ms < stop.at_ms + stop.duration_ms
+            for stop in car.on_track_stops
+        )
+
     def _state(self, car: CarConfig, elapsed_ms: int) -> dict[str, Any]:
         self._advance_car(car, elapsed_ms)
         pit, pit_since, pit_fraction = self._pit_state(car, elapsed_ms)
+        on_track_stop = self._track_stop_state(car, elapsed_ms)
         distance = self.car_distance[car.number]
         global_cp = math.floor(distance / self.track.length * self.config.checkpoints_per_lap)
         stint_index = elapsed_ms // car.driver_swap_ms if car.driver_swap_ms > 0 else 0
@@ -295,13 +325,14 @@ class RaceSimulator:
             speed = 0.0
         else:
             x, y = self.track.position_at(distance)
-            speed = car.speed_mps * self.track.speed_factor_at(distance)
+            speed = 0.0 if on_track_stop else car.speed_mps * self.track.speed_factor_at(distance)
         distance_since_service = max(0.0, distance - self.service_distance[car.number])
         fuel = max(0.0, 1.0 - distance_since_service / (self.track.length * car.fuel_laps))
         return {
             "car": car,
             "driver": driver,
             "pit": pit,
+            "on_track_stop": on_track_stop,
             "pit_since": pit_since,
             "distance": distance,
             "global_cp": global_cp,
@@ -343,8 +374,8 @@ class RaceSimulator:
                     "name": "",
                     "car": car.number,
                     "speed": round(speed_mps, 3),
-                    "rpm": 0.0 if state["pit"] else min(9000.0, 1500.0 + speed_mps * 85.0),
-                    "gear": "N" if state["pit"] else "5",
+                    "rpm": 0.0 if state["pit"] or state["on_track_stop"] else min(9000.0, 1500.0 + speed_mps * 85.0),
+                    "gear": "N" if state["pit"] or state["on_track_stop"] else "5",
                     "fuel": round(state["fuel"], 4),
                     "health": 1.0,
                     "engine": True,
