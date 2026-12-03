@@ -12,7 +12,7 @@ The simulator reads the original track JSON with `points`, `pit`, `pitIn`, `pitO
 - Checkpoint counters are driver-local and reset at driver swaps, matching the legacy engine's per-driver counter aggregation.
 - Car-level progress continues across driver changes.
 - Driver swaps are time-configurable.
-- Pit stops pause distance and set `inPit` / `pitSince`.
+- Pit stops pause distance, set `inPit` / `pitSince`, and refill fuel at service completion.\n- Optional on-track stoppages pause a car outside the pit lane with `inPit=false`; these are hazard stimuli for Yellow Flag detection.
 - Game lap completion events are attributed to the active driver at the crossing.
 - Speedometer samples use metres/second, fractional fuel/health and a car number for endurance mapping.
 - Telemetry frame is capped at 256 cars, matching the legacy endpoint.
