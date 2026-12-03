@@ -1,0 +1,73 @@
+{
+  "duration_seconds": 10800,
+  "sample_interval_ms": 1000,
+  "checkpoints_per_lap": 40,
+  "cars": [
+    {
+      "name": "SIM_GT3_01",
+      "number": 1,
+      "class": "GT3",
+      "team": "Synthetic Team GT3-01",
+      "speed_mps": 52.0,
+      "start_offset_units": 0,
+      "drivers": ["SIM_GT3_01_A", "SIM_GT3_01_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2400, "duration_seconds": 45}, {"at_seconds": 6000, "duration_seconds": 45}]
+    },
+    {
+      "name": "SIM_GT3_02",
+      "number": 2,
+      "class": "GT3",
+      "team": "Synthetic Team GT3-02",
+      "speed_mps": 51.0,
+      "start_offset_units": 90,
+      "drivers": ["SIM_GT3_02_A", "SIM_GT3_02_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2500, "duration_seconds": 45}, {"at_seconds": 6100, "duration_seconds": 45}]
+    },
+    {
+      "name": "SIM_GT4_01",
+      "number": 11,
+      "class": "GT4",
+      "team": "Synthetic Team GT4-01",
+      "speed_mps": 48.0,
+      "start_offset_units": 180,
+      "drivers": ["SIM_GT4_01_A", "SIM_GT4_01_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2600, "duration_seconds": 45}, {"at_seconds": 6200, "duration_seconds": 45}]
+    },
+    {
+      "name": "SIM_GT4_02",
+      "number": 12,
+      "class": "GT4",
+      "team": "Synthetic Team GT4-02",
+      "speed_mps": 47.0,
+      "start_offset_units": 270,
+      "drivers": ["SIM_GT4_02_A", "SIM_GT4_02_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2700, "duration_seconds": 45}, {"at_seconds": 6300, "duration_seconds": 45}]
+    },
+    {
+      "name": "SIM_TCR_01",
+      "number": 21,
+      "class": "TCR",
+      "team": "Synthetic Team TCR-01",
+      "speed_mps": 44.0,
+      "start_offset_units": 360,
+      "drivers": ["SIM_TCR_01_A", "SIM_TCR_01_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2800, "duration_seconds": 45}, {"at_seconds": 6400, "duration_seconds": 45}]
+    },
+    {
+      "name": "SIM_TCR_02",
+      "number": 22,
+      "class": "TCR",
+      "team": "Synthetic Team TCR-02",
+      "speed_mps": 43.0,
+      "start_offset_units": 450,
+      "drivers": ["SIM_TCR_02_A", "SIM_TCR_02_B"],
+      "driver_swap_seconds": 1800,
+      "pit_stops": [{"at_seconds": 2900, "duration_seconds": 45}, {"at_seconds": 6500, "duration_seconds": 45}]
+    }
+  ]
+}
