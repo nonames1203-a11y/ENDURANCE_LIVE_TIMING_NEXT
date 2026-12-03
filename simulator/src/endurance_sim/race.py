@@ -29,6 +29,7 @@ class CarConfig:
     start_offset_units: float
     drivers: tuple[str, ...]
     driver_swap_ms: int
+    fuel_laps: float
     pit_stops: tuple[PitStop, ...]
     z: float
 
@@ -135,6 +136,9 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
         swap_seconds = float(item.get("driver_swap_seconds", 0))
         if not math.isfinite(swap_seconds) or swap_seconds < 0:
             raise ValueError(f"car {number} driver_swap_seconds must be non-negative")
+        fuel_laps = float(item.get("fuel_laps", 4))
+        if not math.isfinite(fuel_laps) or not 1 <= fuel_laps <= 20:
+            raise ValueError(f"car {number} fuel_laps must be between 1 and 20")
         stops_raw = item.get("pit_stops", [])
         if not isinstance(stops_raw, list):
             raise ValueError(f"car {number} pit_stops must be an array")
@@ -163,6 +167,7 @@ def load_race_config(path: Path, duration_seconds: float | None = None) -> RaceC
                 start_offset_units=offset,
                 drivers=drivers,
                 driver_swap_ms=round(swap_seconds * 1000),
+                fuel_laps=fuel_laps,
                 pit_stops=tuple(stops),
                 z=z,
             )
@@ -222,6 +227,12 @@ class RaceSimulator:
         else:
             x, y = self.track.position_at(distance)
             speed = car.speed_mps
+        last_service_driving_ms = 0
+        for stop in car.pit_stops:
+            if elapsed_ms >= stop.at_ms + stop.duration_ms:
+                last_service_driving_ms = self._driving_ms(car, stop.at_ms + stop.duration_ms)
+        distance_since_service = car.speed_mps * max(0, driving_ms - last_service_driving_ms) / 1000
+        fuel = max(0.0, 1.0 - distance_since_service / (self.track.length * car.fuel_laps))
         return {
             "car": car,
             "driver": driver,
@@ -234,6 +245,7 @@ class RaceSimulator:
             "x": x,
             "y": y,
             "speed": speed,
+            "fuel": fuel,
         }
 
     def frame(self, elapsed_ms: int) -> dict[str, Any]:
@@ -261,15 +273,14 @@ class RaceSimulator:
                 }
             )
             distance = state["distance"]
-            fuel = max(0.0, 1.0 - distance / (self.track.length * 6.0))
             speed.append(
                 {
                     "name": "",
                     "car": car.number,
                     "speed": round(speed_mps, 3),
-                    "rpm": 0.0 if state["pit"] else min(1.0, 0.35 + car.speed_mps / 100),
+                    "rpm": 0.0 if state["pit"] else min(9000.0, 1500.0 + car.speed_mps * 85.0),
                     "gear": "N" if state["pit"] else "5",
-                    "fuel": round(fuel, 4),
+                    "fuel": round(state["fuel"], 4),
                     "health": 1.0,
                     "engine": True,
                     "lights": 0,
