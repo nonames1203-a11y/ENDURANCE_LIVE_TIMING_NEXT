@@ -80,3 +80,51 @@ def test_rejects_duplicate_car_numbers(tmp_path):
         assert "unique" in str(error)
     else:
         raise AssertionError("duplicate car numbers must be rejected")
+
+def test_rejects_driver_assigned_to_two_cars(tmp_path):
+    config = {
+        "duration_seconds": 10,
+        "sample_interval_ms": 1000,
+        "checkpoints_per_lap": 40,
+        "cars": [
+            {"name": "A", "number": 1, "class": "GT3", "speed_mps": 40, "drivers": ["SHARED"]},
+            {"name": "B", "number": 2, "class": "GT4", "speed_mps": 40, "drivers": ["SHARED"]},
+        ],
+    }
+    path = tmp_path / "race.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    try:
+        load_race_config(path)
+    except ValueError as error:
+        assert "already assigned" in str(error)
+    else:
+        raise AssertionError("driver identity must be unique across cars")
+
+
+def test_rejects_overlapping_pit_stops(tmp_path):
+    config = {
+        "duration_seconds": 10,
+        "sample_interval_ms": 1000,
+        "checkpoints_per_lap": 40,
+        "cars": [
+            {
+                "name": "A",
+                "number": 1,
+                "class": "GT3",
+                "speed_mps": 40,
+                "drivers": ["A"],
+                "pit_stops": [
+                    {"at_seconds": 2, "duration_seconds": 5},
+                    {"at_seconds": 6, "duration_seconds": 3},
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "race.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    try:
+        load_race_config(path)
+    except ValueError as error:
+        assert "overlap" in str(error)
+    else:
+        raise AssertionError("overlapping pit stops must be rejected")
