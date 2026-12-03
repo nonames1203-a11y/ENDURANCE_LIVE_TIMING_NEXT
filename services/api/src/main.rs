@@ -239,27 +239,16 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
             );
         }
     };
-    let now = now_ms();
-    let hour = 3_600_000_i64;
     let name = input.name.trim();
-    let valid = !name.is_empty()
-        && name.chars().count() <= 40
-        && input.car >= 0
-        && (0..=hour).contains(&input.last)
-        && (0..=hour).contains(&input.best)
-        && (0..=hour).contains(&input.frozen)
-        && (input.cur_start == 0
-            || (input.cur_start > 0
-                && input.cur_start <= now + 2_000
-                && now.saturating_sub(input.cur_start) <= hour));
-    if !valid {
+    if name.is_empty() || name.chars().count() > 40 || input.car < 0 {
         return api_error(
             StatusCode::BAD_REQUEST,
             "invalid_lap_panel",
-            "Lap panel identity, lap times or current-lap timestamp are invalid.",
+            "Lap panel driver identity or car number is invalid.",
         );
     }
-    not_migrated("Lap panel validation is available; lap history persistence is not migrated.")
+    // The Go handler normalizes out-of-range lap-panel values instead of rejecting the sample.
+    not_migrated("Lap panel shape is compatible; lap values still require legacy normalization and persistence.")
 }
 
 async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
@@ -537,7 +526,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lap_panel_contract_validates_game_source_and_time_ranges() {
+    async fn lap_panel_contract_preserves_legacy_value_normalization() {
         let now = now_ms();
         let response = post_ingest(
             "/api/v1/lap",
@@ -560,14 +549,14 @@ mod tests {
             serde_json::json!({"name": "DRIVER_A", "last": 3_700_000}),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
 
         let response = post_ingest(
             "/api/v1/lap",
             serde_json::json!({"name": "DRIVER_A", "curStart": i64::MIN}),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
     }
 
     #[tokio::test]
