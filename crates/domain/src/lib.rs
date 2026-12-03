@@ -320,6 +320,48 @@ pub struct TelemetryRow {
     pub position: Position,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpeedInput {
+    pub name: String,
+    pub car: i32,
+    pub speed: f64,
+    pub rpm: f64,
+    pub gear: String,
+    pub fuel: f64,
+    pub health: f64,
+    pub engine: bool,
+    pub lights: i32,
+    pub left: bool,
+    pub right: bool,
+    pub belt: bool,
+    pub locked: bool,
+    pub odo: f64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LapPanelInput {
+    pub name: String,
+    pub car: i32,
+    pub last: i64,
+    pub best: i64,
+    pub cur_start: i64,
+    pub frozen: i64,
+    pub delta: Option<i64>,
+    pub basis: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LapDoneInput {
+    pub name: String,
+    pub car: i32,
+    pub lap: i32,
+    pub time: i64,
+    pub at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

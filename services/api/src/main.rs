@@ -1,4 +1,10 @@
-use std::{collections::HashSet, env, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashSet,
+    env,
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     Json, Router,
@@ -9,7 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use endurance_domain::TelemetryRow;
+use endurance_domain::{LapDoneInput, LapPanelInput, SpeedInput, TelemetryRow};
 use serde::Serialize;
 use serde_json::Value;
 use tower_http::trace::TraceLayer;
@@ -174,9 +180,130 @@ async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
         .into_response()
 }
 
+fn now_ms() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> Response {
+    (status, Json(ApiError { error, message })).into_response()
+}
+
+fn not_migrated(message: &'static str) -> Response {
+    api_error(StatusCode::NOT_IMPLEMENTED, "ingest_not_migrated", message)
+}
+
+async fn validate_speed(Json(payload): Json<Value>) -> Response {
+    let input: SpeedInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Speed payload must be a JSON object.",
+            );
+        }
+    };
+    let name = input.name.trim();
+    let valid_identity = input.car > 0 || (!name.is_empty() && name.chars().count() <= 40);
+    let valid_values = input.car >= 0
+        && (input.car > 0 || name.chars().count() <= 40)
+        && input.speed.is_finite()
+        && input.rpm.is_finite()
+        && input.fuel.is_finite()
+        && input.health.is_finite()
+        && input.odo.is_finite();
+    if !valid_identity || !valid_values {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_speed",
+            "Speed payload contains invalid identity or non-finite vehicle values.",
+        );
+    }
+    not_migrated("Vehicle telemetry validation is available; speed persistence is not migrated.")
+}
+
+async fn validate_lap(Json(payload): Json<Value>) -> Response {
+    let input: LapPanelInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Lap panel payload must be a JSON object.",
+            );
+        }
+    };
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 40 || input.car < 0 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_lap_panel",
+            "Lap panel driver identity or car number is invalid.",
+        );
+    }
+    // The Go handler normalizes out-of-range lap-panel values instead of rejecting the sample.
+    not_migrated(
+        "Lap panel shape is compatible; lap values still require legacy normalization and persistence.",
+    )
+}
+
+async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
+    let input: LapDoneInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_payload",
+                "Lap completion payload must be a JSON object.",
+            );
+        }
+    };
+    let now = now_ms();
+    let name = input.name.trim();
+    let car_attribution = input.car > 0 && input.at > 0 && input.at <= now + 2_000;
+    let valid_name = !name.is_empty() && name.chars().count() <= 40;
+    let valid = input.car >= 0
+        && (valid_name || car_attribution)
+        && (name.is_empty() || name.chars().count() <= 40 || car_attribution)
+        && (1..=10_000).contains(&input.lap)
+        && (3_000..=3_600_000).contains(&input.time)
+        && input.at > 0
+        && input.at <= now + 2_000
+        && now.saturating_sub(input.at) <= 6 * 3_600_000;
+    if !valid {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_lap_completion",
+            "Lap completion identity, lap number, duration or timestamp is invalid.",
+        );
+    }
+    not_migrated("Game lap validation is available; authoritative lap persistence is not migrated.")
+}
+
 fn app(state: AppState) -> Router {
     let ingest = Router::new()
-        .route("/api/v1/telemetry", post(validate_payload))
+        .route(
+            "/api/v1/telemetry",
+            post(validate_payload).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/api/v1/speed",
+            post(validate_speed).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/lap",
+            post(validate_lap).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/lapdone",
+            post(validate_lapdone).layer(DefaultBodyLimit::max(1024)),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_ingest_key,
@@ -186,7 +313,6 @@ fn app(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/v1/meta", get(meta))
         .merge(ingest)
-        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -239,7 +365,7 @@ mod tests {
         })
     }
 
-    async fn post_telemetry(payload: Value) -> axum::response::Response {
+    async fn post_ingest(path: &str, payload: Value) -> axum::response::Response {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
         };
@@ -247,7 +373,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/v1/telemetry")
+                    .uri(path)
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer test-secret")
                     .body(Body::from(payload.to_string()))
@@ -255,6 +381,10 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    async fn post_telemetry(payload: Value) -> axum::response::Response {
+        post_ingest("/api/v1/telemetry", payload).await
     }
 
     #[tokio::test]
@@ -356,6 +486,171 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn speed_contract_accepts_legacy_car_number_payload() {
+        let response = post_ingest(
+            "/api/v1/speed",
+            serde_json::json!({
+                "name": "",
+                "car": 7,
+                "speed": 52.4,
+                "rpm": 0.82,
+                "gear": "5",
+                "fuel": 0.7,
+                "health": 1.0,
+                "engine": true,
+                "lights": 1,
+                "left": false,
+                "right": false,
+                "belt": true,
+                "locked": false,
+                "odo": 12.5
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn speed_contract_rejects_missing_identity_and_non_finite_values() {
+        let response = post_ingest("/api/v1/speed", serde_json::json!({"speed": 52.0})).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = post_ingest(
+            "/api/v1/speed",
+            serde_json::json!({"name": "DRIVER_A", "speed": "fast"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn lap_panel_contract_preserves_legacy_value_normalization() {
+        let now = now_ms();
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "car": 7,
+                "last": 91000,
+                "best": 89000,
+                "curStart": now - 2000,
+                "frozen": 0,
+                "delta": -150,
+                "basis": "game"
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({"name": "DRIVER_A", "last": 3_700_000}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let response = post_ingest(
+            "/api/v1/lap",
+            serde_json::json!({"name": "DRIVER_A", "curStart": i64::MIN}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn game_lap_contract_accepts_driver_and_car_attribution() {
+        let now = now_ms();
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "car": 0,
+                "lap": 1,
+                "time": 91000,
+                "at": now
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "",
+                "car": 7,
+                "lap": 2,
+                "time": 90500,
+                "at": now
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn game_lap_contract_rejects_invalid_lap_duration() {
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "lap": 1,
+                "time": 2000,
+                "at": now_ms()
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = post_ingest(
+            "/api/v1/lapdone",
+            serde_json::json!({
+                "name": "DRIVER_A",
+                "lap": 1,
+                "time": 91000,
+                "at": i64::MIN
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn speed_and_lapdone_routes_enforce_legacy_body_limits() {
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+        };
+        let speed_body = vec![b' '; 4 * 1024 + 1];
+        let speed_response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/speed")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(speed_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(speed_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let lapdone_body = vec![b' '; 1024 + 1];
+        let lapdone_response = app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/lapdone")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(lapdone_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lapdone_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
