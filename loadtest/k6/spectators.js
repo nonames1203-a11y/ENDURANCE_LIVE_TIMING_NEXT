@@ -17,6 +17,9 @@ if (!Number.isInteger(VUS) || VUS < 1 || VUS > 2000) {
 if (!Number.isFinite(DETAIL_FRACTION) || DETAIL_FRACTION < 0 || DETAIL_FRACTION > 1) {
   throw new Error("DETAIL_FRACTION must be between 0 and 1");
 }
+if (!Number.isInteger(STATS_VUS) || STATS_VUS < 0 || STATS_VUS > 2000) {
+  throw new Error("STATS_VUS must be an integer between 0 and 2000");
+}
 
 const scenarios = {
   live_spectators: {
