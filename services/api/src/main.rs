@@ -1,6 +1,5 @@
 use std::{collections::HashSet, env, net::SocketAddr, sync::Arc};
 
-use endurance_domain::TelemetryRow;
 use axum::{
     Json, Router,
     body::Body,
@@ -10,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use endurance_domain::TelemetryRow;
 use serde::Serialize;
 use serde_json::Value;
 use tower_http::trace::TraceLayer;
@@ -285,7 +285,9 @@ mod tests {
                     .method("POST")
                     .uri("/api/v1/telemetry")
                     .header("content-type", "application/json")
-                    .body(Body::from(serde_json::json!([telemetry_row("DRIVER_A")]).to_string()))
+                    .body(Body::from(
+                        serde_json::json!([telemetry_row("DRIVER_A")]).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
