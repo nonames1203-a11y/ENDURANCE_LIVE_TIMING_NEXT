@@ -57,7 +57,11 @@ fn engine_from_env() -> Result<Option<RaceEngine>, Box<dyn std::error::Error>> {
         .map(|value| value.parse::<i32>())
         .transpose()?
         .unwrap_or(10);
-    Ok(Some(RaceEngine::new(entries, checkpoints_per_lap, now_ms())?))
+    Ok(Some(RaceEngine::new(
+        entries,
+        checkpoints_per_lap,
+        now_ms(),
+    )?))
 }
 
 #[derive(Serialize)]
@@ -101,33 +105,44 @@ async fn public_live(State(state): State<AppState>) -> Response {
         }
     };
     let Some(engine) = engine.as_ref() else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON to enable the Rust live read model.");
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON to enable the Rust live read model.",
+        );
     };
     let snapshot = engine.classification(now_ms());
-    let cars = snapshot.cars.iter().map(|car| serde_json::json!({
-        "position": car.position,
-        "classPosition": car.class_position,
-        "car": car.car_number,
-        "class": car.class_name,
-        "classRank": car.class_rank,
-        "team": car.team,
-        "driver": car.active_driver,
-        "laps": car.laps,
-        "checkpointsThisLap": car.checkpoints_this_lap,
-        "totalCheckpoints": car.total_checkpoints,
-        "rawTimeDiffMs": car.raw_time_diff_ms,
-        "speedMph": car.speed_mph,
-        "inPit": car.in_pit,
-        "pitStops": car.pit_stops,
-        "bestGameLapMs": car.best_game_lap_ms,
-        "finished": car.finished,
-        "finishAtMs": car.finish_at_ms
-    })).collect::<Vec<_>>();
+    let cars = snapshot
+        .cars
+        .iter()
+        .map(|car| {
+            serde_json::json!({
+                "position": car.position,
+                "classPosition": car.class_position,
+                "car": car.car_number,
+                "class": car.class_name,
+                "classRank": car.class_rank,
+                "team": car.team,
+                "driver": car.active_driver,
+                "laps": car.laps,
+                "checkpointsThisLap": car.checkpoints_this_lap,
+                "totalCheckpoints": car.total_checkpoints,
+                "rawTimeDiffMs": car.raw_time_diff_ms,
+                "speedMph": car.speed_mph,
+                "inPit": car.in_pit,
+                "pitStops": car.pit_stops,
+                "bestGameLapMs": car.best_game_lap_ms,
+                "finished": car.finished,
+                "finishAtMs": car.finish_at_ms
+            })
+        })
+        .collect::<Vec<_>>();
     Json(serde_json::json!({
         "generatedAt": snapshot.generated_at_ms,
         "checkpointsPerLap": snapshot.checkpoints_per_lap,
         "cars": cars
-    })).into_response()
+    }))
+    .into_response()
 }
 
 async fn meta(State(state): State<AppState>) -> Json<ApiMeta> {
@@ -248,7 +263,13 @@ async fn validate_payload(State(state): State<AppState>, Json(payload): Json<Val
 
     let mut engine = match state.engine.lock() {
         Ok(engine) => engine,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
     };
     let Some(engine) = engine.as_mut() else {
         return api_error(
@@ -266,7 +287,7 @@ async fn validate_payload(State(state): State<AppState>, Json(payload): Json<Val
             "events": events.len()
         })),
     )
-    .into_response()
+        .into_response()
 }
 
 fn now_ms() -> i64 {
