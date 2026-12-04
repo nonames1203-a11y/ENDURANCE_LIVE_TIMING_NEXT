@@ -308,7 +308,10 @@ fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> 
 const MAX_LAP_PANELS: usize = 200;
 
 fn lap_panel_key(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn not_migrated(message: &'static str) -> Response {
@@ -421,11 +424,13 @@ async fn validate_lap(State(state): State<AppState>, Json(payload): Json<Value>)
     }
     let mut panels = match state.lap_panels.lock() {
         Ok(panels) => panels,
-        Err(_) => return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lap_panel_unavailable",
-            "Lap panel store is unavailable.",
-        ),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "lap_panel_unavailable",
+                "Lap panel store is unavailable.",
+            );
+        }
     };
     let key = lap_panel_key(name);
     if !panels.contains_key(&key) && panels.len() >= MAX_LAP_PANELS {
@@ -1074,5 +1079,4 @@ mod tests {
         assert_eq!(panel.delta, None);
         assert_eq!(panel.basis, "");
     }
-
 }
