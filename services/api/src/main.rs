@@ -305,6 +305,12 @@ fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> 
     (status, Json(ApiError { error, message })).into_response()
 }
 
+const MAX_LAP_PANELS: usize = 200;
+
+fn lap_panel_key(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 fn not_migrated(message: &'static str) -> Response {
     api_error(StatusCode::NOT_IMPLEMENTED, "ingest_not_migrated", message)
 }
@@ -421,7 +427,12 @@ async fn validate_lap(State(state): State<AppState>, Json(payload): Json<Value>)
             "Lap panel store is unavailable.",
         ),
     };
-    panels.insert(name.to_owned(), normalized);
+    let key = lap_panel_key(name);
+    if !panels.contains_key(&key) && panels.len() >= MAX_LAP_PANELS {
+        // Match the legacy store: silently ignore new identities after the safety cap.
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    panels.insert(key, normalized);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -742,6 +753,12 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn lap_panel_key_matches_legacy_case_and_whitespace_normalization() {
+        assert_eq!(lap_panel_key("  Driver   One "), "driver one");
+        assert_eq!(lap_panel_key("DRIVER ONE"), "driver one");
     }
 
     #[tokio::test]
