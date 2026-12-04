@@ -308,7 +308,7 @@ fn not_migrated(message: &'static str) -> Response {
     api_error(StatusCode::NOT_IMPLEMENTED, "ingest_not_migrated", message)
 }
 
-async fn validate_speed(Json(payload): Json<Value>) -> Response {
+async fn validate_speed(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let input: SpeedInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -335,7 +335,17 @@ async fn validate_speed(Json(payload): Json<Value>) -> Response {
             "Speed payload contains invalid identity or non-finite vehicle values.",
         );
     }
-    not_migrated("Vehicle telemetry validation is available; speed persistence is not migrated.")
+    let mut guard = match state.engine.lock() {
+        Ok(guard) => guard,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+    };
+    let Some(engine) = guard.as_mut() else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON before accepting vehicle telemetry.");
+    };
+    match engine.apply_speed(input, now_ms()) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(serde_json::json!({"status": "accepted"}))).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_speed_sample", "Vehicle sample does not match the configured race roster."),
+    }
 }
 
 async fn validate_lap(Json(payload): Json<Value>) -> Response {
@@ -363,7 +373,7 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
     )
 }
 
-async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
+async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let input: LapDoneInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -393,7 +403,24 @@ async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
             "Lap completion identity, lap number, duration or timestamp is invalid.",
         );
     }
-    not_migrated("Game lap validation is available; authoritative lap persistence is not migrated.")
+    let mut guard = match state.engine.lock() {
+        Ok(guard) => guard,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+    };
+    let Some(engine) = guard.as_mut() else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON before accepting game lap records.");
+    };
+    match engine.apply_game_lap(input, now) {
+        Ok(lap) => (StatusCode::ACCEPTED, Json(serde_json::json!({
+            "status": "accepted",
+            "driver": lap.driver,
+            "car": lap.car,
+            "lap": lap.lap,
+            "time": lap.time_ms,
+            "at": lap.at_ms
+        }))).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_game_lap", "Game lap attribution does not match the configured race roster."),
+    }
 }
 
 fn app(state: AppState) -> Router {
@@ -627,7 +654,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
