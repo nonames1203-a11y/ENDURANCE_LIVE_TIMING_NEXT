@@ -839,8 +839,10 @@ impl RaceEngine {
             } else {
                 0
             };
-            let recent_hit = now_ms.saturating_sub(car.contact_at_ms) < 15_000
-                || now_ms.saturating_sub(car.hard_hit_at_ms) < 12_000;
+            let recent_hit = (car.contact_at_ms > 0
+                && now_ms.saturating_sub(car.contact_at_ms) < 15_000)
+                || (car.hard_hit_at_ms > 0
+                    && now_ms.saturating_sub(car.hard_hit_at_ms) < 12_000);
             let kind = if eligible && recent_hit && (stopped_for >= 2_000 || slow_for >= 1_000) {
                 Some(HazardKind::Crash)
             } else if eligible && stopped_for >= 3_000 {
