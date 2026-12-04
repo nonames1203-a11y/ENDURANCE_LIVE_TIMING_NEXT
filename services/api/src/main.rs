@@ -353,8 +353,16 @@ async fn validate_speed(State(state): State<AppState>, Json(payload): Json<Value
         );
     };
     match engine.apply_speed(input, now_ms()) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(serde_json::json!({"status": "accepted"}))).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_speed_sample", "Vehicle sample does not match the configured race roster."),
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"status": "accepted"})),
+        )
+            .into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_speed_sample",
+            "Vehicle sample does not match the configured race roster.",
+        ),
     }
 }
 
@@ -415,7 +423,13 @@ async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Val
     }
     let mut guard = match state.engine.lock() {
         Ok(guard) => guard,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
     };
     let Some(engine) = guard.as_mut() else {
         return api_error(
@@ -425,15 +439,23 @@ async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Val
         );
     };
     match engine.apply_game_lap(input, now) {
-        Ok(lap) => (StatusCode::ACCEPTED, Json(serde_json::json!({
-            "status": "accepted",
-            "driver": lap.driver,
-            "car": lap.car,
-            "lap": lap.lap,
-            "time": lap.time_ms,
-            "at": lap.at_ms
-        }))).into_response(),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_game_lap", "Game lap attribution does not match the configured race roster."),
+        Ok(lap) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "status": "accepted",
+                "driver": lap.driver,
+                "car": lap.car,
+                "lap": lap.lap,
+                "time": lap.time_ms,
+                "at": lap.at_ms
+            })),
+        )
+            .into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_game_lap",
+            "Game lap attribution does not match the configured race roster.",
+        ),
     }
 }
 
