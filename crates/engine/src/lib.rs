@@ -1794,6 +1794,77 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn hard_contact_followed_by_slowdown_creates_double_yellow_crash_hazard() {
+        let mut engine = two_car_engine(0, 1);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 102.0, false, 0),
+            ],
+            10_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 102.0, false, 0),
+            ],
+            11_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 160.0, false, 0),
+            ],
+            12_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 160.0, false, 0),
+            ],
+            13_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 160.0, false, 0),
+            ],
+            14_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 160.0, false, 0),
+            ],
+            15_000,
+            true,
+        );
+
+        let events = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(16_000, true, false, false, true, false),
+        );
+        assert_eq!(
+            engine.hazards().filter(|hazard| hazard.kind == HazardKind::Crash).count(),
+            2
+        );
+        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+            car_number: 1,
+            level: 2,
+        }));
+        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+            car_number: 2,
+            level: 2,
+        }));
+    }
+
     #[test]
     fn stationary_car_in_pit_does_not_create_yellow_hazard() {
         let mut engine = engine();
