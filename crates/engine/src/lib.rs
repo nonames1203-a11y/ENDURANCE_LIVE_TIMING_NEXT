@@ -1622,7 +1622,7 @@ mod tests {
             2_000,
             true,
         );
-        let events = engine.evaluate_race_control(&[1, 2], 2_000, true, false, false, true, true);
+        let events = engine.evaluate_race_control(&[1, 2], race_control_context(2_000, true, false, false, true, true));
         assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
 
         let mut suppressed = two_car_engine(0, 1);
