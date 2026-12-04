@@ -898,7 +898,7 @@ impl RaceEngine {
                     continue;
                 };
                 let resume_threshold = match kind {
-                    HazardKind::Stopped => 9.0,
+                    HazardKind::Stopped | HazardKind::Crash => 9.0,
                     HazardKind::Spin | HazardKind::Slow => 22.0,
                 };
                 if car.speed_mph > resume_threshold {
