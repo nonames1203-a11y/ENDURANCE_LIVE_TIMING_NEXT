@@ -1907,3 +1907,7 @@ mod tests {
         );
     }
 }
+
+
+mod classification;
+pub use classification::{ClassificationRow, ClassificationSnapshot};
