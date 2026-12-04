@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -25,6 +25,7 @@ use tower_http::trace::TraceLayer;
 struct AppState {
     ingest_key: Option<Arc<str>>,
     engine: Arc<Mutex<Option<RaceEngine>>>,
+    lap_panels: Arc<Mutex<HashMap<String, LapPanelInput>>>,
 }
 
 #[derive(Deserialize)]
@@ -366,7 +367,7 @@ async fn validate_speed(State(state): State<AppState>, Json(payload): Json<Value
     }
 }
 
-async fn validate_lap(Json(payload): Json<Value>) -> Response {
+async fn validate_lap(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let input: LapPanelInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -378,17 +379,50 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
         }
     };
     let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 40 || input.car < 0 {
+    if name.is_empty() || name.len() > 40 {
         return api_error(
             StatusCode::BAD_REQUEST,
             "invalid_lap_panel",
-            "Lap panel driver identity or car number is invalid.",
+            "Lap panel driver identity is invalid.",
         );
     }
-    // The Go handler normalizes out-of-range lap-panel values instead of rejecting the sample.
-    not_migrated(
-        "Lap panel shape is compatible; lap values still require legacy normalization and persistence.",
-    )
+    const HOUR_MS: i64 = 3_600_000;
+    let now = now_ms();
+    if !(0..=HOUR_MS).contains(&input.last)
+        || !(0..=HOUR_MS).contains(&input.best)
+        || !(0..=HOUR_MS).contains(&input.frozen)
+        || (input.cur_start != 0
+            && (input.cur_start < 0
+                || input.cur_start > now.saturating_add(2_000)
+                || now.saturating_sub(input.cur_start) > HOUR_MS))
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_lap_panel",
+            "Lap panel times are outside accepted ranges.",
+        );
+    }
+    let mut normalized = input;
+    normalized.name = name.to_owned();
+    if normalized
+        .delta
+        .is_some_and(|delta| !(-HOUR_MS..=HOUR_MS).contains(&delta))
+    {
+        normalized.delta = None;
+    }
+    if normalized.basis != "game" && normalized.basis != "checkpoint" {
+        normalized.basis.clear();
+    }
+    let mut panels = match state.lap_panels.lock() {
+        Ok(panels) => panels,
+        Err(_) => return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lap_panel_unavailable",
+            "Lap panel store is unavailable.",
+        ),
+    };
+    panels.insert(name.to_owned(), normalized);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
@@ -504,6 +538,7 @@ async fn main() {
         engine: Arc::new(Mutex::new(engine_from_env().expect(
             "RACE_ROSTER_JSON must contain a valid roster and checkpoint configuration",
         ))),
+        lap_panels: Arc::default(),
         ingest_key: env::var("INGEST_KEY")
             .ok()
             .filter(|value| !value.is_empty())
@@ -546,6 +581,7 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
+            lap_panels: Arc::default(),
         };
         app(state)
             .oneshot(
@@ -587,6 +623,7 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
+            lap_panels: Arc::default(),
         };
         let response = app(state)
             .oneshot(
@@ -651,6 +688,7 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
+            lap_panels: Arc::default(),
         };
         let body = vec![b' '; 128 * 1024 + 1];
         let response = app(state)
@@ -802,6 +840,7 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
+            lap_panels: Arc::default(),
         };
         let speed_body = vec![b' '; 4 * 1024 + 1];
         let speed_response = app(state.clone())
@@ -865,6 +904,7 @@ mod tests {
         AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::new(Mutex::new(Some(engine))),
+            lap_panels: Arc::default(),
         }
     }
 
