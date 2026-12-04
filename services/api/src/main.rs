@@ -452,6 +452,7 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
+            engine: Arc::default(),
         };
         app(state)
             .oneshot(
@@ -492,6 +493,7 @@ mod tests {
     async fn telemetry_requires_authentication() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let response = app(state)
             .oneshot(
@@ -555,6 +557,7 @@ mod tests {
     async fn telemetry_rejects_body_larger_than_legacy_limit() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let body = vec![b' '; 128 * 1024 + 1];
         let response = app(state)
@@ -705,6 +708,7 @@ mod tests {
     async fn speed_and_lapdone_routes_enforce_legacy_body_limits() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let speed_body = vec![b' '; 4 * 1024 + 1];
         let speed_response = app(state.clone())
