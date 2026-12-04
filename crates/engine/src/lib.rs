@@ -1852,12 +1852,14 @@ mod tests {
                 .count(),
             2
         );
-        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+        assert!(events.contains(&EngineEvent::YellowHazardRaised {
             car_number: 1,
+            kind: HazardKind::Crash,
             level: 2,
         }));
-        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+        assert!(events.contains(&EngineEvent::YellowHazardRaised {
             car_number: 2,
+            kind: HazardKind::Crash,
             level: 2,
         }));
     }
