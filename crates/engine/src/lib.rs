@@ -1542,7 +1542,7 @@ mod tests {
         assert!(engine.car(1).unwrap().blue_approach_active(2_000));
 
         let first = engine.evaluate_race_control(&[1, 2], 17_000, true, false, false, true, true);
-        let second = engine.evaluate_race_control(&[1, 2], 32_000, true, false, false, true);
+        let second = engine.evaluate_race_control(&[1, 2], 32_000, true, false, false, true, true);
         let third = engine.evaluate_race_control(&[1, 2], 47_000, true, false, false, true, true);
         assert!(first.contains(&EngineEvent::BlueFlagIgnored {
             car_number: 2,
@@ -1620,7 +1620,7 @@ mod tests {
         let mut engine = engine();
         engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 9_000, true);
         engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 12_000, true);
-        let events = engine.evaluate_race_control(&[7], 12_000, true, false, false, true);
+        let events = engine.evaluate_race_control(&[7], 12_000, true, false, false, true, false);
         assert!(engine.hazards().next().is_none());
         assert!(
             !events
