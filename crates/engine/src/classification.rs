@@ -93,7 +93,6 @@ impl RaceEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{CarEntry, RaceEngine};
 
     fn engine() -> RaceEngine {
@@ -160,7 +159,7 @@ mod tests {
 
     #[test]
     fn projection_does_not_mutate_engine_state() {
-        let mut engine = engine();
+        let engine = engine();
         let before = engine
             .cars()
             .map(|car| car.total_checkpoints)
