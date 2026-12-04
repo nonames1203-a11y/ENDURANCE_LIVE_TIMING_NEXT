@@ -27,3 +27,12 @@ endurance-race-sim --track ".\testdata\track.json" --config ".\simulator\configs
 The example config contains synthetic names only: 3 classes, 6 cars, two driver accounts per car, scheduled driver swaps and pit stops. Replace it with the real event roster before using it for an event-specific test.
 
 The example duration is 3 hours at one telemetry frame per second. It is an offline scenario generator, not a live load test or a proof of production capacity. The spectator workload (for example 200 viewers) is a separate k6 scenario.
+
+
+## Validation boundary (important)
+
+The simulator is currently an **offline scenario generator**. The checked-in reference config represents 3 classes (GT3, GT4, TCR), 6 synthetic cars and 12 synthetic driver accounts over 3 hours. The simulator does not itself load-test spectators, prove backend capacity, or validate the in-game overlay's FPS.
+
+The replay adapter and orchestration script currently speak the legacy Go API paths (`/api/telemetry`, `/api/speed`, `/api/lapdone`, and `/api/public/live`). The Rust API currently exposes versioned `/api/v1/*` paths and only an initial public live read model. Therefore, run the existing end-to-end replay and k6 workflow only against an isolated legacy-compatible staging backend until a versioned Rust adapter and all spectator read endpoints are implemented. Never use the production backend for this replay.
+
+A full-duration regression test streams all 10,801 frames (including t=0) without retaining the scenario in memory and checks the three classes, driver swap, pit stop and on-track stoppage. This validates scenario generation only; it is not the 200-spectator / 3-hour staging acceptance test.
