@@ -725,13 +725,7 @@ impl RaceEngine {
     ) -> Vec<EngineEvent> {
         let present = present_cars.iter().copied().collect::<BTreeSet<_>>();
         let mut events = self.evaluate_hazards(&present, now_ms, active, racing);
-        events.extend(self.evaluate_blue_flags(
-            &present,
-            now_ms,
-            active,
-            neutralized,
-            timed_mode,
-        ));
+        events.extend(self.evaluate_blue_flags(&present, now_ms, active, neutralized, timed_mode));
         events
     }
 
@@ -821,7 +815,11 @@ impl RaceEngine {
                     HazardKind::Spin | HazardKind::Slow => 22.0,
                 };
                 if car.speed_mph > resume_threshold {
-                    let moving_since = if moving_since == 0 { now_ms } else { moving_since };
+                    let moving_since = if moving_since == 0 {
+                        now_ms
+                    } else {
+                        moving_since
+                    };
                     if now_ms.saturating_sub(moving_since) >= 1_500 {
                         self.hazards.remove(number);
                     } else if let Some(hazard) = self.hazards.get_mut(number) {
@@ -909,9 +907,7 @@ impl RaceEngine {
                     let distance = dx.hypot(dy);
                     let radius = if hazard.level >= 2 { 350.0 } else { 250.0 };
                     let approaching = dx * car.velocity_x + dy * car.velocity_y > 0.0;
-                    if distance <= radius
-                        && (distance < 60.0 || car.speed_mph < 7.5 || approaching)
-                    {
+                    if distance <= radius && (distance < 60.0 || car.speed_mph < 7.5 || approaching) {
                         level = level.max(hazard.level);
                     }
                 }
@@ -955,7 +951,10 @@ impl RaceEngine {
             let receiver_data = (
                 receiver.entry.class_rank,
                 receiver.total_checkpoints,
-                receiver.position.as_ref().map_or((0.0, 0.0), |p| (p.x, p.y)),
+                receiver
+                    .position
+                    .as_ref()
+                    .map_or((0.0, 0.0), |p| (p.x, p.y)),
                 receiver.velocity_x,
                 receiver.velocity_y,
                 receiver.speed_mph,
@@ -983,23 +982,18 @@ impl RaceEngine {
                     if faster.finished || faster.in_pit || faster.speed_mph <= 5.0 {
                         continue;
                     }
-                    let lapped = i64::from(faster.total_checkpoints)
-                        - i64::from(receiver_data.1)
+                    let lapped = i64::from(faster.total_checkpoints) - i64::from(receiver_data.1)
                         >= i64::from(required_lap_gap);
                     let faster_class = faster.entry.class_rank < receiver_data.0;
                     if !lapped && !faster_class {
                         continue;
                     }
                     let (receiver_x, receiver_y) = receiver_data.2;
-                    let (faster_x, faster_y) = faster
-                        .position
-                        .as_ref()
-                        .map_or((0.0, 0.0), |p| (p.x, p.y));
+                    let (faster_x, faster_y) =
+                        faster.position.as_ref().map_or((0.0, 0.0), |p| (p.x, p.y));
                     let dx = faster_x - receiver_x;
                     let dy = faster_y - receiver_y;
-                    if dx.hypot(dy) < 130.0
-                        && dx * receiver_data.3 + dy * receiver_data.4 < 0.0
-                    {
+                    if dx.hypot(dy) < 130.0 && dx * receiver_data.3 + dy * receiver_data.4 < 0.0 {
                         found = true;
                         approachers.push(*faster_number);
                     }
