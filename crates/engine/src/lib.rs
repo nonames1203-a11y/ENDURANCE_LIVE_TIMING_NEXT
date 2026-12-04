@@ -709,7 +709,6 @@ impl RaceEngine {
         }
     }
 
-
     pub fn hazards(&self) -> impl Iterator<Item = &Hazard> {
         self.hazards.values()
     }
@@ -907,7 +906,8 @@ impl RaceEngine {
                     let distance = dx.hypot(dy);
                     let radius = if hazard.level >= 2 { 350.0 } else { 250.0 };
                     let approaching = dx * car.velocity_x + dy * car.velocity_y > 0.0;
-                    if distance <= radius && (distance < 60.0 || car.speed_mph < 7.5 || approaching) {
+                    if distance <= radius && (distance < 60.0 || car.speed_mph < 7.5 || approaching)
+                    {
                         level = level.max(hazard.level);
                     }
                 }
@@ -1420,7 +1420,6 @@ mod tests {
         assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
     }
 
-
     fn two_car_engine(class_rank_a: i32, class_rank_b: i32) -> RaceEngine {
         RaceEngine::new(
             vec![
@@ -1609,7 +1608,6 @@ mod tests {
                 .is_empty()
         );
     }
-
 
     #[test]
     fn stationary_car_in_pit_does_not_create_yellow_hazard() {
