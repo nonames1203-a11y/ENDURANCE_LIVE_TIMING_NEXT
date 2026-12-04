@@ -92,7 +92,13 @@ async fn healthz() -> Json<Health> {
 async fn public_live(State(state): State<AppState>) -> Response {
     let engine = match state.engine.lock() {
         Ok(engine) => engine,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
     };
     let Some(engine) = engine.as_ref() else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON to enable the Rust live read model.");
@@ -180,10 +186,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-async fn validate_payload(
-    State(state): State<AppState>,
-    Json(payload): Json<Value>,
-) -> Response {
+async fn validate_payload(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let rows: Vec<TelemetryRow> = match serde_json::from_value(payload) {
         Ok(rows) => rows,
         Err(_) => {
@@ -248,7 +251,11 @@ async fn validate_payload(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
     };
     let Some(engine) = engine.as_mut() else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON before accepting race telemetry.");
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting race telemetry.",
+        );
     };
     let events = engine.apply_snapshot(&rows, now_ms(), true);
     (
@@ -258,7 +265,8 @@ async fn validate_payload(
             "rows": rows.len(),
             "events": events.len()
         })),
-    ).into_response()
+    )
+    .into_response()
 }
 
 fn now_ms() -> i64 {
@@ -409,7 +417,9 @@ async fn main() {
         .init();
 
     let state = AppState {
-        engine: Arc::new(Mutex::new(engine_from_env().expect("RACE_ROSTER_JSON must contain a valid roster and checkpoint configuration"))),
+        engine: Arc::new(Mutex::new(engine_from_env().expect(
+            "RACE_ROSTER_JSON must contain a valid roster and checkpoint configuration",
+        ))),
         ingest_key: env::var("INGEST_KEY")
             .ok()
             .filter(|value| !value.is_empty())
@@ -824,5 +834,4 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
-
 }
