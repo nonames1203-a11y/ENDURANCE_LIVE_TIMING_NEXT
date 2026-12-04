@@ -337,10 +337,20 @@ async fn validate_speed(State(state): State<AppState>, Json(payload): Json<Value
     }
     let mut guard = match state.engine.lock() {
         Ok(guard) => guard,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
     };
     let Some(engine) = guard.as_mut() else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON before accepting vehicle telemetry.");
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting vehicle telemetry.",
+        );
     };
     match engine.apply_speed(input, now_ms()) {
         Ok(()) => (StatusCode::ACCEPTED, Json(serde_json::json!({"status": "accepted"}))).into_response(),
@@ -408,7 +418,11 @@ async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Val
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "engine_unavailable", "Race engine lock is unavailable."),
     };
     let Some(engine) = guard.as_mut() else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "roster_not_configured", "Set RACE_ROSTER_JSON before accepting game lap records.");
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting game lap records.",
+        );
     };
     match engine.apply_game_lap(input, now) {
         Ok(lap) => (StatusCode::ACCEPTED, Json(serde_json::json!({
@@ -890,22 +904,25 @@ mod tests {
                     .uri("/api/v1/speed")
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer test-secret")
-                    .body(Body::from(serde_json::json!({
-                        "name": "",
-                        "car": 7,
-                        "speed": 52.4,
-                        "rpm": 0.82,
-                        "gear": "5",
-                        "fuel": 0.7,
-                        "health": 1.0,
-                        "engine": true,
-                        "lights": 1,
-                        "left": false,
-                        "right": false,
-                        "belt": true,
-                        "locked": false,
-                        "odo": 12.5
-                    }).to_string()))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "",
+                            "car": 7,
+                            "speed": 52.4,
+                            "rpm": 0.82,
+                            "gear": "5",
+                            "fuel": 0.7,
+                            "health": 1.0,
+                            "engine": true,
+                            "lights": 1,
+                            "left": false,
+                            "right": false,
+                            "belt": true,
+                            "locked": false,
+                            "odo": 12.5
+                        })
+                        .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -923,13 +940,16 @@ mod tests {
                     .uri("/api/v1/lapdone")
                     .header("content-type", "application/json")
                     .header("authorization", "Bearer test-secret")
-                    .body(Body::from(serde_json::json!({
-                        "name": "DRIVER_A",
-                        "car": 0,
-                        "lap": 1,
-                        "time": 91_000,
-                        "at": now
-                    }).to_string()))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "DRIVER_A",
+                            "car": 0,
+                            "lap": 1,
+                            "time": 91_000,
+                            "at": now
+                        })
+                        .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
