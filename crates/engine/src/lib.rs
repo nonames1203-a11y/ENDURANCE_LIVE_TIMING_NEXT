@@ -536,7 +536,8 @@ impl RaceEngine {
                             if !car.in_pit
                                 && (car.speed_drop_mph >= 37.0
                                     || (raw_drop_mph >= 19.0
-                                        && raw_drop_mph / METRES_PER_SECOND_TO_MPH
+                                        && raw_drop_mph
+                                            / METRES_PER_SECOND_TO_MPH
                                             / elapsed_seconds
                                             >= 25.0))
                             {
@@ -600,10 +601,7 @@ impl RaceEngine {
             for right in left + 1..contact_samples.len() {
                 let a = contact_samples[left];
                 let b = contact_samples[right];
-                if !a.4 && !b.4
-                    && (a.1 - b.1).hypot(a.2 - b.2) < 3.8
-                    && a.3.max(b.3) >= 16.0
-                {
+                if !a.4 && !b.4 && (a.1 - b.1).hypot(a.2 - b.2) < 3.8 && a.3.max(b.3) >= 16.0 {
                     contact_pairs.push((a.0, b.0));
                 }
             }
@@ -842,10 +840,7 @@ impl RaceEngine {
             };
             let recent_hit = now_ms.saturating_sub(car.contact_at_ms) < 15_000
                 || now_ms.saturating_sub(car.hard_hit_at_ms) < 12_000;
-            let kind = if eligible
-                && recent_hit
-                && (stopped_for >= 2_000 || slow_for >= 1_000)
-            {
+            let kind = if eligible && recent_hit && (stopped_for >= 2_000 || slow_for >= 1_000) {
                 Some(HazardKind::Crash)
             } else if eligible && stopped_for >= 3_000 {
                 Some(HazardKind::Stopped)
@@ -1794,7 +1789,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn hard_contact_followed_by_slowdown_creates_double_yellow_crash_hazard() {
         let mut engine = two_car_engine(0, 1);
@@ -1852,7 +1846,10 @@ mod tests {
             race_control_context(16_000, true, false, false, true, false),
         );
         assert_eq!(
-            engine.hazards().filter(|hazard| hazard.kind == HazardKind::Crash).count(),
+            engine
+                .hazards()
+                .filter(|hazard| hazard.kind == HazardKind::Crash)
+                .count(),
             2
         );
         assert!(events.contains(&EngineEvent::YellowFlagApplied {
