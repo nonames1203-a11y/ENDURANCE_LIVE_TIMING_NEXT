@@ -44,10 +44,7 @@ impl RaceEngine {
             right
                 .total_checkpoints
                 .cmp(&left.total_checkpoints)
-                .then_with(|| {
-                    left.time_diff_ms
-                        .total_cmp(&right.time_diff_ms)
-                })
+                .then_with(|| left.time_diff_ms.total_cmp(&right.time_diff_ms))
                 .then_with(|| left.entry.number.cmp(&right.entry.number))
         });
 
@@ -74,8 +71,7 @@ impl RaceEngine {
                 team: car.entry.team.clone(),
                 active_driver: car.active_driver.clone(),
                 laps: car.laps_from_checkpoints(self.checkpoints_per_lap),
-                checkpoints_this_lap: car.total_checkpoints
-                    .rem_euclid(self.checkpoints_per_lap),
+                checkpoints_this_lap: car.total_checkpoints.rem_euclid(self.checkpoints_per_lap),
                 total_checkpoints: car.total_checkpoints,
                 raw_time_diff_ms: car.time_diff_ms,
                 speed_mph: car.speed_mph,
@@ -137,15 +133,27 @@ mod tests {
         assert_eq!(snapshot.generated_at_ms, 5_000);
         assert_eq!(snapshot.checkpoints_per_lap, 10);
         assert_eq!(
-            snapshot.cars.iter().map(|row| row.car_number).collect::<Vec<_>>(),
+            snapshot
+                .cars
+                .iter()
+                .map(|row| row.car_number)
+                .collect::<Vec<_>>(),
             vec![7, 12, 22]
         );
         assert_eq!(
-            snapshot.cars.iter().map(|row| row.position).collect::<Vec<_>>(),
+            snapshot
+                .cars
+                .iter()
+                .map(|row| row.position)
+                .collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
         assert_eq!(
-            snapshot.cars.iter().map(|row| row.class_position).collect::<Vec<_>>(),
+            snapshot
+                .cars
+                .iter()
+                .map(|row| row.class_position)
+                .collect::<Vec<_>>(),
             vec![1, 2, 1]
         );
     }
@@ -153,7 +161,10 @@ mod tests {
     #[test]
     fn projection_does_not_mutate_engine_state() {
         let mut engine = engine();
-        let before = engine.cars().map(|car| car.total_checkpoints).collect::<Vec<_>>();
+        let before = engine
+            .cars()
+            .map(|car| car.total_checkpoints)
+            .collect::<Vec<_>>();
         let _ = engine.classification(10_000);
         let after = engine.cars().map(|car| car.total_checkpoints).collect::<Vec<_>>();
         assert_eq!(before, after);
