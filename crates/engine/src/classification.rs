@@ -166,7 +166,10 @@ mod tests {
             .map(|car| car.total_checkpoints)
             .collect::<Vec<_>>();
         let _ = engine.classification(10_000);
-        let after = engine.cars().map(|car| car.total_checkpoints).collect::<Vec<_>>();
+        let after = engine
+            .cars()
+            .map(|car| car.total_checkpoints)
+            .collect::<Vec<_>>();
         assert_eq!(before, after);
     }
 }
