@@ -1020,7 +1020,11 @@ mod tests {
     }
     #[tokio::test]
     async fn lap_panel_normalizes_delta_and_basis_like_legacy_handler() {
-        let state = AppState::default();
+        let state = AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
+            lap_panels: Arc::default(),
+        };
         let now = now_ms();
         let response = app(state.clone())
             .oneshot(
