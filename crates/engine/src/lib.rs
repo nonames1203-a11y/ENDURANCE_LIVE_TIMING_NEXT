@@ -518,6 +518,7 @@ impl RaceEngine {
                 driver.move_at_ms = now_ms;
             }
 
+            car.speed_drop_mph = 0.0;
             let has_position = row.position.x != 0.0 || row.position.y != 0.0;
             if has_position {
                 if let Some(previous_position) = &driver.last_position {
