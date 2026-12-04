@@ -17,7 +17,7 @@
 - Tracks speedometer samples and lap-panel snapshots by driver.
 - Merges pit-lane re-entry within the grace window, counts completed visits only after the minimum duration, and emits a typed pit-stop event.
 - Detects stopped, spin and prolonged-slow hazards; maintains yellow hazard zones, single/double-yellow levels, nearby-car yellow state and recovery clearing.
-- Detects Blue Flags for lapped cars and faster classes, tracks the faster car's approach, records 15-second ignored-flag infractions, emits the third-strike penalty event, and decays the count after 10 minutes. Blue Flag evaluation is suppressed during neutralization and timed sessions.
+- Detects Blue Flags for lapped cars in race sessions and faster classes only in endurance sessions, tracks the faster car's approach, records 15-second ignored-flag infractions, emits the third-strike penalty event, and decays the count after 10 minutes. Blue Flag evaluation is suppressed during neutralization and timed sessions.
 - Supports explicit session reset without deleting the event roster.
 
 ## Preserved constants
