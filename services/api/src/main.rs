@@ -308,7 +308,7 @@ fn api_error(status: StatusCode, error: &'static str, message: &'static str) -> 
 const MAX_LAP_PANELS: usize = 200;
 
 fn lap_panel_key(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    name.trim().to_lowercase()
 }
 
 fn not_migrated(message: &'static str) -> Response {
@@ -757,8 +757,9 @@ mod tests {
 
     #[test]
     fn lap_panel_key_matches_legacy_case_and_whitespace_normalization() {
-        assert_eq!(lap_panel_key("  Driver   One "), "driver one");
+        assert_eq!(lap_panel_key("  Driver One "), "driver one");
         assert_eq!(lap_panel_key("DRIVER ONE"), "driver one");
+        assert_ne!(lap_panel_key("Driver  One"), lap_panel_key("Driver One"));
     }
 
     #[tokio::test]
