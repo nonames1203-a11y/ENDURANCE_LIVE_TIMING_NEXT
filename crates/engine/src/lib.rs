@@ -25,6 +25,7 @@ fn hazard_priority(kind: &HazardKind) -> u8 {
         HazardKind::Slow => 1,
         HazardKind::Spin => 2,
         HazardKind::Stopped => 3,
+        HazardKind::Crash => 4,
     }
 }
 
@@ -137,6 +138,7 @@ pub enum HazardKind {
     Stopped,
     Spin,
     Slow,
+    Crash,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -221,6 +223,10 @@ pub struct CarProgress {
     pub last_seen_at_ms: i64,
     pub position: Option<Position>,
     pub speed_mph: f64,
+    pub raw_speed_mph: f64,
+    pub speed_drop_mph: f64,
+    pub hard_hit_at_ms: i64,
+    pub contact_at_ms: i64,
     pub velocity_x: f64,
     pub velocity_y: f64,
     pub time_diff_ms: f64,
@@ -255,6 +261,10 @@ impl CarProgress {
             last_seen_at_ms: 0,
             position: None,
             speed_mph: 0.0,
+            raw_speed_mph: 0.0,
+            speed_drop_mph: 0.0,
+            hard_hit_at_ms: 0,
+            contact_at_ms: 0,
             velocity_x: 0.0,
             velocity_y: 0.0,
             time_diff_ms: 0.0,
@@ -518,7 +528,21 @@ impl RaceEngine {
                         let raw_mps = distance / (elapsed as f64 / 1_000.0);
                         if raw_mps < 120.0 {
                             let raw_mph = raw_mps * METRES_PER_SECOND_TO_MPH;
+                            let previous_speed_mph = car.speed_mph;
+                            let raw_drop_mph = car.raw_speed_mph - raw_mph;
                             car.speed_mph = 0.5 * car.speed_mph + 0.5 * raw_mph;
+                            car.speed_drop_mph = previous_speed_mph - car.speed_mph;
+                            let elapsed_seconds = elapsed as f64 / 1_000.0;
+                            if !car.in_pit
+                                && (car.speed_drop_mph >= 37.0
+                                    || (raw_drop_mph >= 19.0
+                                        && raw_drop_mph / METRES_PER_SECOND_TO_MPH
+                                            / elapsed_seconds
+                                            >= 25.0))
+                            {
+                                car.hard_hit_at_ms = now_ms;
+                            }
+                            car.raw_speed_mph = raw_mph;
                             if distance > 0.4 {
                                 car.velocity_x = (row.position.x - previous_position.x) / distance;
                                 car.velocity_y = (row.position.y - previous_position.y) / distance;
@@ -526,6 +550,8 @@ impl RaceEngine {
                             if car.speed_mph > 5.0 {
                                 driver.move_at_ms = now_ms;
                             }
+                        } else {
+                            car.speed_drop_mph = 0.0;
                         }
                     }
                 }
@@ -550,6 +576,45 @@ impl RaceEngine {
             car.time_diff_ms = row.time_diff;
             car.last_seen_at_ms = now_ms;
             touched.insert(number);
+        }
+
+        let touched_numbers = touched.iter().copied().collect::<Vec<_>>();
+        let mut contact_pairs = Vec::new();
+        let contact_samples = touched_numbers
+            .iter()
+            .filter_map(|number| {
+                self.cars.get(number).and_then(|car| {
+                    car.position.as_ref().map(|position| {
+                        (
+                            *number,
+                            position.x,
+                            position.y,
+                            car.speed_drop_mph,
+                            car.in_pit,
+                        )
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        for left in 0..contact_samples.len() {
+            for right in left + 1..contact_samples.len() {
+                let a = contact_samples[left];
+                let b = contact_samples[right];
+                if !a.4 && !b.4
+                    && (a.1 - b.1).hypot(a.2 - b.2) < 3.8
+                    && a.3.max(b.3) >= 16.0
+                {
+                    contact_pairs.push((a.0, b.0));
+                }
+            }
+        }
+        for (left, right) in contact_pairs {
+            if let Some(car) = self.cars.get_mut(&left) {
+                car.contact_at_ms = now_ms;
+            }
+            if let Some(car) = self.cars.get_mut(&right) {
+                car.contact_at_ms = now_ms;
+            }
         }
 
         let mut events = Vec::new();
@@ -775,7 +840,14 @@ impl RaceEngine {
             } else {
                 0
             };
-            let kind = if eligible && stopped_for >= 3_000 {
+            let recent_hit = now_ms.saturating_sub(car.contact_at_ms) < 15_000
+                || now_ms.saturating_sub(car.hard_hit_at_ms) < 12_000;
+            let kind = if eligible
+                && recent_hit
+                && (stopped_for >= 2_000 || slow_for >= 1_000)
+            {
+                Some(HazardKind::Crash)
+            } else if eligible && stopped_for >= 3_000 {
                 Some(HazardKind::Stopped)
             } else if eligible
                 && slow_for >= 1_000
