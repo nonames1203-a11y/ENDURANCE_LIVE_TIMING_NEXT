@@ -512,12 +512,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_telemetry_array_is_validated_but_not_claimed_as_migrated() {
+    async fn telemetry_requires_a_configured_roster_before_mutating_race_state() {
         let response = post_telemetry(serde_json::json!([telemetry_row("DRIVER_A")])).await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["error"], "ingest_not_migrated");
+        assert_eq!(value["error"], "roster_not_configured");
     }
 
     #[tokio::test]
@@ -756,4 +756,73 @@ mod tests {
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["persistence"], "not_configured");
     }
+    fn configured_state() -> AppState {
+        let engine = RaceEngine::new(
+            vec![CarEntry {
+                number: 7,
+                class_name: "GT3".into(),
+                class_rank: 0,
+                team: "Test Team".into(),
+                drivers: vec!["DRIVER_A".into()],
+            }],
+            10,
+            now_ms(),
+        )
+        .unwrap();
+        AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::new(Mutex::new(Some(engine))),
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_telemetry_updates_rust_engine_and_live_read_model() {
+        let state = configured_state();
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(
+                        serde_json::json!([telemetry_row("DRIVER_A")]).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["cars"].as_array().unwrap().len(), 1);
+        assert_eq!(value["cars"][0]["car"], 7);
+        assert_eq!(value["cars"][0]["class"], "GT3");
+    }
+
+    #[tokio::test]
+    async fn live_read_model_is_unavailable_without_a_roster() {
+        let response = app(AppState::default())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
 }
