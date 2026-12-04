@@ -761,21 +761,21 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
         let response = post_ingest(
             "/api/v1/lap",
             serde_json::json!({"name": "DRIVER_A", "last": 3_700_000}),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
         let response = post_ingest(
             "/api/v1/lap",
             serde_json::json!({"name": "DRIVER_A", "curStart": i64::MIN}),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1018,4 +1018,40 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
+    #[tokio::test]
+    async fn lap_panel_normalizes_delta_and_basis_like_legacy_handler() {
+        let state = AppState::default();
+        let now = now_ms();
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/lap")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "DRIVER_A",
+                            "last": 91_000,
+                            "best": 89_000,
+                            "curStart": now - 2_000,
+                            "frozen": 0,
+                            "delta": 4_000_000,
+                            "basis": "unknown"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let panels = state.lap_panels.lock().unwrap();
+        let panel = panels.get("DRIVER_A").unwrap();
+        assert_eq!(panel.last, 91_000);
+        assert_eq!(panel.best, 89_000);
+        assert_eq!(panel.delta, None);
+        assert_eq!(panel.basis, "");
+    }
+
 }
