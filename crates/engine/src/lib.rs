@@ -881,7 +881,7 @@ impl RaceEngine {
             if changed {
                 events.push(EngineEvent::YellowHazardRaised {
                     car_number: *number,
-                    kind: hazard.kind.clone(),
+                    kind: hazard.kind,
                     level: hazard.level,
                 });
             }
