@@ -1655,6 +1655,38 @@ mod tests {
         );
         assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
 
+        let mut faster_class = two_car_engine(0, 1);
+        faster_class.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        faster_class.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+        let non_endurance = faster_class.evaluate_race_control(
+            &[1, 2],
+            race_control_context(2_000, true, false, false, true, false),
+        );
+        assert!(
+            !non_endurance
+                .iter()
+                .any(|event| matches!(event, EngineEvent::BlueFlagStarted { .. }))
+        );
+        let endurance = faster_class.evaluate_race_control(
+            &[1, 2],
+            race_control_context(2_000, true, false, false, true, true),
+        );
+        assert!(endurance.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
+
         let mut suppressed = two_car_engine(0, 1);
         suppressed.apply_snapshot(
             &[
