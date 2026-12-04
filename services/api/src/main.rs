@@ -308,7 +308,7 @@ fn not_migrated(message: &'static str) -> Response {
     api_error(StatusCode::NOT_IMPLEMENTED, "ingest_not_migrated", message)
 }
 
-async fn validate_speed(Json(payload): Json<Value>) -> Response {
+async fn validate_speed(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let input: SpeedInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -335,7 +335,35 @@ async fn validate_speed(Json(payload): Json<Value>) -> Response {
             "Speed payload contains invalid identity or non-finite vehicle values.",
         );
     }
-    not_migrated("Vehicle telemetry validation is available; speed persistence is not migrated.")
+    let mut guard = match state.engine.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
+    };
+    let Some(engine) = guard.as_mut() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting vehicle telemetry.",
+        );
+    };
+    match engine.apply_speed(input, now_ms()) {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"status": "accepted"})),
+        )
+            .into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_speed_sample",
+            "Vehicle sample does not match the configured race roster.",
+        ),
+    }
 }
 
 async fn validate_lap(Json(payload): Json<Value>) -> Response {
@@ -363,7 +391,7 @@ async fn validate_lap(Json(payload): Json<Value>) -> Response {
     )
 }
 
-async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
+async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let input: LapDoneInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -393,7 +421,42 @@ async fn validate_lapdone(Json(payload): Json<Value>) -> Response {
             "Lap completion identity, lap number, duration or timestamp is invalid.",
         );
     }
-    not_migrated("Game lap validation is available; authoritative lap persistence is not migrated.")
+    let mut guard = match state.engine.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
+    };
+    let Some(engine) = guard.as_mut() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting game lap records.",
+        );
+    };
+    match engine.apply_game_lap(input, now) {
+        Ok(lap) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "status": "accepted",
+                "driver": lap.driver,
+                "car": engine.car_for_driver(&lap.driver),
+                "lap": lap.lap,
+                "time": lap.time_ms,
+                "at": lap.at_ms
+            })),
+        )
+            .into_response(),
+        Err(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_game_lap",
+            "Game lap attribution does not match the configured race roster.",
+        ),
+    }
 }
 
 fn app(state: AppState) -> Router {
@@ -627,7 +690,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -691,7 +754,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let response = post_ingest(
             "/api/v1/lapdone",
@@ -704,7 +767,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -853,5 +916,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    #[tokio::test]
+    async fn configured_speed_sample_updates_rust_engine() {
+        let response = app(configured_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/speed")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "",
+                            "car": 7,
+                            "speed": 52.4,
+                            "rpm": 0.82,
+                            "gear": "5",
+                            "fuel": 0.7,
+                            "health": 1.0,
+                            "engine": true,
+                            "lights": 1,
+                            "left": false,
+                            "right": false,
+                            "belt": true,
+                            "locked": false,
+                            "odo": 12.5
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn configured_game_lap_is_attributed_and_accepted() {
+        let now = now_ms();
+        let response = app(configured_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/lapdone")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "DRIVER_A",
+                            "car": 0,
+                            "lap": 1,
+                            "time": 91_000,
+                            "at": now
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 }

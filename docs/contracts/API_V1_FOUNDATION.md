@@ -12,7 +12,7 @@ Status: first runtime slice; not a production compatibility contract yet.
 - `POST /api/v1/lap`: accepts the overlay lap-panel snapshot (`name`, `last`, `best`, `curStart`, `frozen`, optional `delta`, `basis`). Times are milliseconds; body limit 4 KiB. Preserve Go behavior: out-of-range lap values are normalized to zero/nil and unsupported basis values are cleared rather than rejecting the snapshot.
 - `POST /api/v1/lapdone`: accepts authoritative game lap completion (`name` or endurance `car`, `lap`, `time` in milliseconds, `at` as epoch milliseconds). Body limit 1 KiB.
 
-All ingest routes require the bearer ingest key and validate payload shape/ranges. Telemetry now updates the in-memory Rust engine and returns `202` when a roster is configured. It returns `503 roster_not_configured` if no roster is loaded. Speed, lap-panel and game-lap routes still return `501` after validation. Invalid payloads return 400; telemetry row/body excess returns 413.
+All ingest routes require the bearer ingest key and validate payload shape/ranges. Telemetry now updates the in-memory Rust engine and returns `202` when a roster is configured. It returns `503 roster_not_configured` if no roster is loaded. Speed and official game-lap routes now apply samples to the in-memory engine and return `202` when the driver/car attribution is valid. Lap-panel still returns `501` until its legacy normalization rules are ported and verified. Invalid payloads return 400; telemetry row/body excess returns 413.
 
 ## Compatibility requirements before production routing
 
@@ -33,4 +33,4 @@ No database adapter is connected in this foundation. Do not route production tel
 - `RACE_ROSTER_JSON`: JSON array of cars with `number`, `className`, `classRank`, `team` and `drivers` fields. The engine refuses invalid or duplicate roster entries at startup.
 - `CHECKPOINTS_PER_LAP`: optional integer from 1 to 60; defaults to 10.
 
-This slice is process-memory only. Restarting the API loses the in-memory race state. It is intended for isolated tests and shadow validation only, not production routing. Classification exposes telemetry-provided `rawTimeDiffMs`; it does not claim that field is the legacy computed gap. PostgreSQL persistence, session lifecycle, sector calculations and full read-contract parity remain migration gates.
+This slice is process-memory only. Restarting the API loses the in-memory race state. Vehicle speed samples and official game lap completions are accepted by the engine; lap-panel samples remain validation-only pending exact Go normalization parity. It is intended for isolated tests and shadow validation only, not production routing. Classification exposes telemetry-provided `rawTimeDiffMs`; it does not claim that field is the legacy computed gap. PostgreSQL persistence, session lifecycle, sector calculations and full read-contract parity remain migration gates.
