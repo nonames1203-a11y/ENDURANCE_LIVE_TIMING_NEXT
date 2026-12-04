@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     env,
     net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,13 +16,52 @@ use axum::{
     routing::{get, post},
 };
 use endurance_domain::{LapDoneInput, LapPanelInput, SpeedInput, TelemetryRow};
-use serde::Serialize;
+use endurance_engine::{CarEntry, RaceEngine};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tower_http::trace::TraceLayer;
 
 #[derive(Clone, Default)]
 struct AppState {
     ingest_key: Option<Arc<str>>,
+    engine: Arc<Mutex<Option<RaceEngine>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RosterCar {
+    number: i32,
+    class_name: String,
+    class_rank: i32,
+    team: String,
+    drivers: Vec<String>,
+}
+
+fn engine_from_env() -> Result<Option<RaceEngine>, Box<dyn std::error::Error>> {
+    let Ok(raw) = env::var("RACE_ROSTER_JSON") else {
+        return Ok(None);
+    };
+    let roster: Vec<RosterCar> = serde_json::from_str(&raw)?;
+    let entries = roster
+        .into_iter()
+        .map(|car| CarEntry {
+            number: car.number,
+            class_name: car.class_name,
+            class_rank: car.class_rank,
+            team: car.team,
+            drivers: car.drivers,
+        })
+        .collect();
+    let checkpoints_per_lap = env::var("CHECKPOINTS_PER_LAP")
+        .ok()
+        .map(|value| value.parse::<i32>())
+        .transpose()?
+        .unwrap_or(10);
+    Ok(Some(RaceEngine::new(
+        entries,
+        checkpoints_per_lap,
+        now_ms(),
+    )?))
 }
 
 #[derive(Serialize)]
@@ -52,6 +91,58 @@ async fn healthz() -> Json<Health> {
         service: "endurance-api",
         implementation: "rust-foundation",
     })
+}
+
+async fn public_live(State(state): State<AppState>) -> Response {
+    let engine = match state.engine.lock() {
+        Ok(engine) => engine,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
+    };
+    let Some(engine) = engine.as_ref() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON to enable the Rust live read model.",
+        );
+    };
+    let snapshot = engine.classification(now_ms());
+    let cars = snapshot
+        .cars
+        .iter()
+        .map(|car| {
+            serde_json::json!({
+                "position": car.position,
+                "classPosition": car.class_position,
+                "car": car.car_number,
+                "class": car.class_name,
+                "classRank": car.class_rank,
+                "team": car.team,
+                "driver": car.active_driver,
+                "laps": car.laps,
+                "checkpointsThisLap": car.checkpoints_this_lap,
+                "totalCheckpoints": car.total_checkpoints,
+                "rawTimeDiffMs": car.raw_time_diff_ms,
+                "speedMph": car.speed_mph,
+                "inPit": car.in_pit,
+                "pitStops": car.pit_stops,
+                "bestGameLapMs": car.best_game_lap_ms,
+                "finished": car.finished,
+                "finishAtMs": car.finish_at_ms
+            })
+        })
+        .collect::<Vec<_>>();
+    Json(serde_json::json!({
+        "generatedAt": snapshot.generated_at_ms,
+        "checkpointsPerLap": snapshot.checkpoints_per_lap,
+        "cars": cars
+    }))
+    .into_response()
 }
 
 async fn meta(State(state): State<AppState>) -> Json<ApiMeta> {
@@ -110,7 +201,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
+async fn validate_payload(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     let rows: Vec<TelemetryRow> = match serde_json::from_value(payload) {
         Ok(rows) => rows,
         Err(_) => {
@@ -170,12 +261,31 @@ async fn validate_payload(Json(payload): Json<Value>) -> impl IntoResponse {
             .into_response();
     }
 
+    let mut engine = match state.engine.lock() {
+        Ok(engine) => engine,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine_unavailable",
+                "Race engine lock is unavailable.",
+            );
+        }
+    };
+    let Some(engine) = engine.as_mut() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "roster_not_configured",
+            "Set RACE_ROSTER_JSON before accepting race telemetry.",
+        );
+    };
+    let events = engine.apply_snapshot(&rows, now_ms(), true);
     (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(ApiError {
-            error: "ingest_not_migrated",
-            message: "Telemetry persistence and domain parity are not implemented yet.",
-        }),
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "status": "accepted",
+            "rows": rows.len(),
+            "events": events.len()
+        })),
     )
         .into_response()
 }
@@ -312,6 +422,7 @@ fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/meta", get(meta))
+        .route("/api/v1/public/live", get(public_live))
         .merge(ingest)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -327,6 +438,9 @@ async fn main() {
         .init();
 
     let state = AppState {
+        engine: Arc::new(Mutex::new(engine_from_env().expect(
+            "RACE_ROSTER_JSON must contain a valid roster and checkpoint configuration",
+        ))),
         ingest_key: env::var("INGEST_KEY")
             .ok()
             .filter(|value| !value.is_empty())
@@ -368,6 +482,7 @@ mod tests {
     async fn post_ingest(path: &str, payload: Value) -> axum::response::Response {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         app(state)
             .oneshot(
@@ -408,6 +523,7 @@ mod tests {
     async fn telemetry_requires_authentication() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let response = app(state)
             .oneshot(
@@ -426,12 +542,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_telemetry_array_is_validated_but_not_claimed_as_migrated() {
+    async fn telemetry_requires_a_configured_roster_before_mutating_race_state() {
         let response = post_telemetry(serde_json::json!([telemetry_row("DRIVER_A")])).await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["error"], "ingest_not_migrated");
+        assert_eq!(value["error"], "roster_not_configured");
     }
 
     #[tokio::test]
@@ -471,6 +587,7 @@ mod tests {
     async fn telemetry_rejects_body_larger_than_legacy_limit() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let body = vec![b' '; 128 * 1024 + 1];
         let response = app(state)
@@ -621,6 +738,7 @@ mod tests {
     async fn speed_and_lapdone_routes_enforce_legacy_body_limits() {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::default(),
         };
         let speed_body = vec![b' '; 4 * 1024 + 1];
         let speed_response = app(state.clone())
@@ -667,5 +785,73 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["persistence"], "not_configured");
+    }
+    fn configured_state() -> AppState {
+        let engine = RaceEngine::new(
+            vec![CarEntry {
+                number: 7,
+                class_name: "GT3".into(),
+                class_rank: 0,
+                team: "Test Team".into(),
+                drivers: vec!["DRIVER_A".into()],
+            }],
+            10,
+            now_ms(),
+        )
+        .unwrap();
+        AppState {
+            ingest_key: Some(Arc::from("test-secret")),
+            engine: Arc::new(Mutex::new(Some(engine))),
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_telemetry_updates_rust_engine_and_live_read_model() {
+        let state = configured_state();
+        let response = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/telemetry")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(
+                        serde_json::json!([telemetry_row("DRIVER_A")]).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        let response = app(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["cars"].as_array().unwrap().len(), 1);
+        assert_eq!(value["cars"][0]["car"], 7);
+        assert_eq!(value["cars"][0]["class"], "GT3");
+    }
+
+    #[tokio::test]
+    async fn live_read_model_is_unavailable_without_a_roster() {
+        let response = app(AppState::default())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
