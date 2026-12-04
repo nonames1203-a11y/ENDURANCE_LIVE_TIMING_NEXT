@@ -182,3 +182,40 @@ def test_rejects_overlapping_pit_and_on_track_stops(tmp_path):
         assert "may not overlap" in str(error)
     else:
         raise AssertionError("pit and on-track stops must not overlap")
+
+
+def test_reference_three_hour_three_class_endurance_scenario_is_deterministic():
+    config_path = ROOT / "simulator" / "configs" / "endurance.synthetic.example.json"
+    config = load_race_config(config_path)
+    assert config.duration_ms == 10_800_000
+    assert len(config.cars) == 6
+    assert {car.class_name for car in config.cars} == {"GT3", "GT4", "TCR"}
+
+    simulator = RaceSimulator(_track(), config)
+    frames = simulator.frames()
+    first = next(frames)
+    assert len(first["telemetry"]) == 6
+    assert len(first["speed"]) == 6
+
+    # The reference scenario is streamed rather than retained in memory.
+    frame_count = 1
+    driver_after_swap = None
+    pit_seen = False
+    on_track_stop_seen = False
+    for frame in frames:
+        frame_count += 1
+        elapsed_ms = frame["elapsed_ms"]
+        if elapsed_ms == 1_800_000:
+            driver_after_swap = frame["telemetry"][0]["name"]
+        if elapsed_ms == 2_400_000:
+            pit_seen = frame["telemetry"][0]["inPit"] is True
+        if elapsed_ms == 4_200_000:
+            on_track_stop_seen = any(
+                sample["speed"] == 0 and not row["inPit"]
+                for row, sample in zip(frame["telemetry"], frame["speed"], strict=True)
+            )
+
+    assert frame_count == 10_801
+    assert driver_after_swap == config.cars[0].drivers[1]
+    assert pit_seen
+    assert on_track_stop_seen
