@@ -721,10 +721,18 @@ impl RaceEngine {
         neutralized: bool,
         timed_mode: bool,
         racing: bool,
+        endurance_mode: bool,
     ) -> Vec<EngineEvent> {
         let present = present_cars.iter().copied().collect::<BTreeSet<_>>();
         let mut events = self.evaluate_hazards(&present, now_ms, active, racing);
-        events.extend(self.evaluate_blue_flags(&present, now_ms, active, neutralized, timed_mode));
+        events.extend(self.evaluate_blue_flags(
+            &present,
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            endurance_mode,
+        ));
         events
     }
 
