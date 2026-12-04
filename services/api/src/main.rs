@@ -444,7 +444,7 @@ async fn validate_lapdone(State(state): State<AppState>, Json(payload): Json<Val
             Json(serde_json::json!({
                 "status": "accepted",
                 "driver": lap.driver,
-                "car": lap.car,
+                "car": engine.car_for_driver(&lap.driver),
                 "lap": lap.lap,
                 "time": lap.time_ms,
                 "at": lap.at_ms
