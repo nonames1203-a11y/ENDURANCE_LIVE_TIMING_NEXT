@@ -16,7 +16,7 @@
 - Records driver stints and attributes a game lap to the driver active at the lap event timestamp.
 - Tracks speedometer samples and lap-panel snapshots by driver.
 - Merges pit-lane re-entry within the grace window, counts completed visits only after the minimum duration, and emits a typed pit-stop event.
-- Detects stopped, spin and prolonged-slow hazards; maintains yellow hazard zones, single/double-yellow levels, nearby-car yellow state and recovery clearing.
+- Detects stopped, spin, prolonged-slow and collision/hard-impact crash hazards; contact requires vehicles within 3.8 world units and a speed drop of at least 16 mph, while hard impact uses the legacy 37 mph smoothed-drop or 19 mph raw-drop/deceleration threshold. Crash hazards immediately escalate to double yellow. Maintains yellow hazard zones, single/double-yellow levels, nearby-car yellow state and recovery clearing.
 - Detects Blue Flags for lapped cars in race sessions and faster classes only in endurance sessions, tracks the faster car's approach, records 15-second ignored-flag infractions, emits the third-strike penalty event, and decays the count after 10 minutes. Blue Flag evaluation is suppressed during neutralization and timed sessions.
 - Supports explicit session reset without deleting the event roster.
 
@@ -39,7 +39,7 @@
 
 - No persistence or crash recovery.
 - No transactional session/lap/penalty journal.
-- No collision/health-damage/wrong-way hazard detection, track-distance projection for yellow zones, sector timing, classification/gap calculation, track-limit penalties, safety-car/red-flag state machine, steward decision persistence or complete Race Control parity yet.
+- No health-damage or wrong-way hazard detection, track-distance projection for yellow zones, sector timing, classification/gap calculation, track-limit penalties, safety-car/red-flag state machine, steward decision persistence or complete Race Control parity yet.
 - No API route invokes this engine yet.
 - No production traffic has been sent to this crate.
 
