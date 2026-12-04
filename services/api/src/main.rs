@@ -483,7 +483,6 @@ mod tests {
         let state = AppState {
             ingest_key: Some(Arc::from("test-secret")),
             engine: Arc::default(),
-            engine: Arc::default(),
         };
         app(state)
             .oneshot(
