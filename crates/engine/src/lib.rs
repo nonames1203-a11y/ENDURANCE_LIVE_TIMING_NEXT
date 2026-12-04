@@ -148,6 +148,16 @@ pub struct BlueFlagState {
     pub last_infraction_at_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaceControlContext {
+    pub now_ms: i64,
+    pub active: bool,
+    pub neutralized: bool,
+    pub timed_mode: bool,
+    pub racing: bool,
+    pub endurance_mode: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hazard {
     pub car_number: i32,
@@ -716,13 +726,16 @@ impl RaceEngine {
     pub fn evaluate_race_control(
         &mut self,
         present_cars: &[i32],
-        now_ms: i64,
-        active: bool,
-        neutralized: bool,
-        timed_mode: bool,
-        racing: bool,
-        endurance_mode: bool,
+        context: RaceControlContext,
     ) -> Vec<EngineEvent> {
+        let RaceControlContext {
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            racing,
+            endurance_mode,
+        } = context;
         let present = present_cars.iter().copied().collect::<BTreeSet<_>>();
         let mut events = self.evaluate_hazards(&present, now_ms, active, racing);
         events.extend(self.evaluate_blue_flags(
@@ -1434,6 +1447,24 @@ mod tests {
         assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
     }
 
+    fn race_control_context(
+        now_ms: i64,
+        active: bool,
+        neutralized: bool,
+        timed_mode: bool,
+        racing: bool,
+        endurance_mode: bool,
+    ) -> RaceControlContext {
+        RaceControlContext {
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            racing,
+            endurance_mode,
+        }
+    }
+
     fn two_car_engine(class_rank_a: i32, class_rank_b: i32) -> RaceEngine {
         RaceEngine::new(
             vec![
@@ -1478,7 +1509,7 @@ mod tests {
             true,
         );
 
-        let events = engine.evaluate_race_control(&[1, 2], 12_000, true, false, false, true, false);
+        let events = engine.evaluate_race_control(&[1, 2], race_control_context(12_000, true, false, false, true, false));
         let hazard = engine.hazards().next().unwrap();
         assert_eq!(hazard.car_number, 1);
         assert_eq!(hazard.kind, HazardKind::Stopped);
@@ -1498,7 +1529,7 @@ mod tests {
             32_001,
             true,
         );
-        engine.evaluate_race_control(&[1, 2], 32_001, true, false, false, true, false);
+        engine.evaluate_race_control(&[1, 2], race_control_context(32_001, true, false, false, true, false));
         assert_eq!(engine.hazards().next().unwrap().level, 2);
         assert_eq!(engine.car(2).unwrap().yellow_level, 2);
 
@@ -1510,7 +1541,7 @@ mod tests {
             33_001,
             true,
         );
-        engine.evaluate_race_control(&[1, 2], 33_001, true, false, false, true, false);
+        engine.evaluate_race_control(&[1, 2], race_control_context(33_001, true, false, false, true, false));
         engine.apply_snapshot(
             &[
                 row("DRIVER_A", 0, 160.0, false, 0),
@@ -1519,7 +1550,7 @@ mod tests {
             34_501,
             true,
         );
-        let events = engine.evaluate_race_control(&[1, 2], 34_501, true, false, false, true, false);
+        let events = engine.evaluate_race_control(&[1, 2], race_control_context(34_501, true, false, false, true, false));
         assert!(engine.hazards().next().is_none());
         assert!(events.contains(&EngineEvent::YellowHazardCleared { car_number: 1 }));
     }
@@ -1544,14 +1575,14 @@ mod tests {
             true,
         );
 
-        let events = engine.evaluate_race_control(&[1, 2], 2_000, true, false, false, true, true);
+        let events = engine.evaluate_race_control(&[1, 2], race_control_context(2_000, true, false, false, true, true));
         assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
         assert!(engine.car(2).unwrap().blue_flag.active);
         assert!(engine.car(1).unwrap().blue_approach_active(2_000));
 
-        let first = engine.evaluate_race_control(&[1, 2], 17_000, true, false, false, true, true);
-        let second = engine.evaluate_race_control(&[1, 2], 32_000, true, false, false, true, true);
-        let third = engine.evaluate_race_control(&[1, 2], 47_000, true, false, false, true, true);
+        let first = engine.evaluate_race_control(&[1, 2], race_control_context(17_000, true, false, false, true, true));
+        let second = engine.evaluate_race_control(&[1, 2], race_control_context(32_000, true, false, false, true, true));
+        let third = engine.evaluate_race_control(&[1, 2], race_control_context(47_000, true, false, false, true, true));
         assert!(first.contains(&EngineEvent::BlueFlagIgnored {
             car_number: 2,
             infraction: 1,
@@ -1567,7 +1598,7 @@ mod tests {
         assert!(third.contains(&EngineEvent::BlueFlagPenalty { car_number: 2 }));
         assert_eq!(engine.car(2).unwrap().blue_flag.infractions, 0);
 
-        let cleared = engine.evaluate_race_control(&[2], 50_001, true, false, false, true, true);
+        let cleared = engine.evaluate_race_control(&[2], race_control_context(50_001, true, false, false, true, true));
         assert!(cleared.contains(&EngineEvent::BlueFlagCleared { car_number: 2 }));
         assert!(!engine.car(2).unwrap().blue_flag.active);
     }
@@ -1613,12 +1644,12 @@ mod tests {
         );
         assert!(
             suppressed
-                .evaluate_race_control(&[1, 2], 2_000, true, true, false, true, true)
+                .evaluate_race_control(&[1, 2], race_control_context(2_000, true, true, false, true, true))
                 .is_empty()
         );
         assert!(
             suppressed
-                .evaluate_race_control(&[1, 2], 2_000, true, false, true, true, true)
+                .evaluate_race_control(&[1, 2], race_control_context(2_000, true, false, true, true, true))
                 .is_empty()
         );
     }
@@ -1628,7 +1659,7 @@ mod tests {
         let mut engine = engine();
         engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 9_000, true);
         engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 12_000, true);
-        let events = engine.evaluate_race_control(&[7], 12_000, true, false, false, true, false);
+        let events = engine.evaluate_race_control(&[7], race_control_context(12_000, true, false, false, true, false));
         assert!(engine.hazards().next().is_none());
         assert!(
             !events
