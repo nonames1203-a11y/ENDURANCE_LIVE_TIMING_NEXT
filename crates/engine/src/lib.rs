@@ -20,10 +20,20 @@ const MAX_PIT_AGE_MS: i64 = 30 * 60 * 1_000;
 const MAX_POSITION_SAMPLE_GAP_MS: i64 = 5_000;
 const METRES_PER_SECOND_TO_MPH: f64 = 2.236_936_292_054_4;
 
+fn hazard_priority(kind: &HazardKind) -> u8 {
+    match kind {
+        HazardKind::Slow => 1,
+        HazardKind::Spin => 2,
+        HazardKind::Stopped => 3,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CarEntry {
     pub number: i32,
     pub class_name: String,
+    /// Lower values indicate faster classes, matching the event's admin class order.
+    pub class_rank: i32,
     pub team: String,
     pub drivers: Vec<String>,
 }
@@ -122,12 +132,74 @@ pub struct GameLap {
     pub at_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HazardKind {
+    Stopped,
+    Spin,
+    Slow,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlueFlagState {
+    pub active: bool,
+    pub since_ms: i64,
+    pub last_seen_ms: i64,
+    pub infractions: u8,
+    pub last_infraction_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaceControlContext {
+    pub now_ms: i64,
+    pub active: bool,
+    pub neutralized: bool,
+    pub timed_mode: bool,
+    pub racing: bool,
+    pub endurance_mode: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hazard {
+    pub car_number: i32,
+    pub x: f64,
+    pub y: f64,
+    pub kind: HazardKind,
+    pub level: u8,
+    pub since_ms: i64,
+    pub moving_since_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEvent {
     PitStopCompleted {
         car_number: i32,
         stop_number: u32,
         duration_ms: i64,
+    },
+    YellowHazardRaised {
+        car_number: i32,
+        kind: HazardKind,
+        level: u8,
+    },
+    YellowHazardCleared {
+        car_number: i32,
+    },
+    YellowFlagApplied {
+        car_number: i32,
+        level: u8,
+    },
+    BlueFlagStarted {
+        car_number: i32,
+    },
+    BlueFlagCleared {
+        car_number: i32,
+    },
+    BlueFlagIgnored {
+        car_number: i32,
+        infraction: u8,
+    },
+    BlueFlagPenalty {
+        car_number: i32,
     },
 }
 
@@ -149,7 +221,16 @@ pub struct CarProgress {
     pub last_seen_at_ms: i64,
     pub position: Option<Position>,
     pub speed_mph: f64,
+    pub velocity_x: f64,
+    pub velocity_y: f64,
     pub time_diff_ms: f64,
+    pub stopped_since_ms: i64,
+    pub slow_since_ms: i64,
+    pub fast_at_ms: i64,
+    pub yellow_at_ms: i64,
+    pub yellow_level: u8,
+    pub blue_flag: BlueFlagState,
+    pub blue_approach_at_ms: i64,
     pub vehicles: BTreeMap<String, VehicleState>,
     pub lap_panels: BTreeMap<String, LapPanelState>,
     pub game_laps: BTreeMap<String, BTreeMap<i32, GameLap>>,
@@ -174,7 +255,16 @@ impl CarProgress {
             last_seen_at_ms: 0,
             position: None,
             speed_mph: 0.0,
+            velocity_x: 0.0,
+            velocity_y: 0.0,
             time_diff_ms: 0.0,
+            stopped_since_ms: 0,
+            slow_since_ms: 0,
+            fast_at_ms: 0,
+            yellow_at_ms: 0,
+            yellow_level: 0,
+            blue_flag: BlueFlagState::default(),
+            blue_approach_at_ms: 0,
             vehicles: BTreeMap::new(),
             lap_panels: BTreeMap::new(),
             game_laps: BTreeMap::new(),
@@ -194,6 +284,14 @@ impl CarProgress {
             || self
                 .pending_pit_exit_ms
                 .is_some_and(|exit| now_ms.saturating_sub(exit) < PIT_GRACE_MS)
+    }
+
+    pub fn yellow_active(&self, now_ms: i64) -> bool {
+        self.yellow_at_ms > 0 && now_ms.saturating_sub(self.yellow_at_ms) < 2_000
+    }
+
+    pub fn blue_approach_active(&self, now_ms: i64) -> bool {
+        self.blue_approach_at_ms > 0 && now_ms.saturating_sub(self.blue_approach_at_ms) <= 2_000
     }
 
     pub fn pit_since_value(&self) -> i64 {
@@ -235,6 +333,7 @@ pub struct RaceEngine {
     session_started_at_ms: i64,
     cars: BTreeMap<i32, CarProgress>,
     driver_to_car: HashMap<String, i32>,
+    hazards: BTreeMap<i32, Hazard>,
 }
 
 impl RaceEngine {
@@ -264,7 +363,7 @@ impl RaceEngine {
             if cars.contains_key(&entry.number) {
                 return Err(EngineError::DuplicateCarNumber(entry.number));
             }
-            if entry.class_name.trim().is_empty() {
+            if entry.class_name.trim().is_empty() || entry.class_rank < 0 {
                 return Err(EngineError::InvalidClass(entry.number));
             }
             if !(1..=12).contains(&entry.drivers.len())
@@ -290,6 +389,7 @@ impl RaceEngine {
             session_started_at_ms,
             cars,
             driver_to_car,
+            hazards: BTreeMap::new(),
         })
     }
 
@@ -311,6 +411,7 @@ impl RaceEngine {
             let entry = car.entry.clone();
             *car = CarProgress::new(entry);
         }
+        self.hazards.clear();
     }
 
     pub fn car_for_driver(&self, driver: &str) -> Option<i32> {
@@ -414,11 +515,17 @@ impl RaceEngine {
                     if elapsed > 0 && elapsed <= MAX_POSITION_SAMPLE_GAP_MS {
                         let distance = (row.position.x - previous_position.x)
                             .hypot(row.position.y - previous_position.y);
-                        let speed_mph =
-                            distance / (elapsed as f64 / 1_000.0) * METRES_PER_SECOND_TO_MPH;
-                        car.speed_mph = speed_mph;
-                        if speed_mph > 5.0 {
-                            driver.move_at_ms = now_ms;
+                        let raw_mps = distance / (elapsed as f64 / 1_000.0);
+                        if raw_mps < 120.0 {
+                            let raw_mph = raw_mps * METRES_PER_SECOND_TO_MPH;
+                            car.speed_mph = 0.5 * car.speed_mph + 0.5 * raw_mph;
+                            if distance > 0.4 {
+                                car.velocity_x = (row.position.x - previous_position.x) / distance;
+                                car.velocity_y = (row.position.y - previous_position.y) / distance;
+                            }
+                            if car.speed_mph > 5.0 {
+                                driver.move_at_ms = now_ms;
+                            }
                         }
                     }
                 }
@@ -455,6 +562,28 @@ impl RaceEngine {
                     running,
                     &mut events,
                 );
+                if car.in_pit {
+                    car.stopped_since_ms = 0;
+                    car.slow_since_ms = 0;
+                } else {
+                    if car.speed_mph < 2.5 {
+                        if car.stopped_since_ms == 0 {
+                            car.stopped_since_ms = now_ms;
+                        }
+                    } else {
+                        car.stopped_since_ms = 0;
+                    }
+                    if car.speed_mph < 12.0 {
+                        if car.slow_since_ms == 0 {
+                            car.slow_since_ms = now_ms;
+                        }
+                    } else {
+                        car.slow_since_ms = 0;
+                    }
+                    if car.speed_mph >= 50.0 {
+                        car.fast_at_ms = now_ms;
+                    }
+                }
             }
         }
         events
@@ -590,6 +719,369 @@ impl RaceEngine {
         }
     }
 
+    pub fn hazards(&self) -> impl Iterator<Item = &Hazard> {
+        self.hazards.values()
+    }
+
+    pub fn evaluate_race_control(
+        &mut self,
+        present_cars: &[i32],
+        context: RaceControlContext,
+    ) -> Vec<EngineEvent> {
+        let RaceControlContext {
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            racing,
+            endurance_mode,
+        } = context;
+        let present = present_cars.iter().copied().collect::<BTreeSet<_>>();
+        let mut events = self.evaluate_hazards(&present, now_ms, active, racing);
+        events.extend(self.evaluate_blue_flags(
+            &present,
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            endurance_mode,
+        ));
+        events
+    }
+
+    fn evaluate_hazards(
+        &mut self,
+        present: &BTreeSet<i32>,
+        now_ms: i64,
+        active: bool,
+        racing: bool,
+    ) -> Vec<EngineEvent> {
+        let before = self.hazards.clone();
+        for number in present {
+            let Some(car) = self.cars.get(number) else {
+                continue;
+            };
+            let eligible = active
+                && !car.in_pit
+                && !car.finished
+                && now_ms.saturating_sub(self.session_started_at_ms) > 8_000;
+            let stopped_for = if car.stopped_since_ms > 0 {
+                now_ms.saturating_sub(car.stopped_since_ms)
+            } else {
+                0
+            };
+            let slow_for = if car.slow_since_ms > 0 {
+                now_ms.saturating_sub(car.slow_since_ms)
+            } else {
+                0
+            };
+            let kind = if eligible && stopped_for >= 3_000 {
+                Some(HazardKind::Stopped)
+            } else if eligible
+                && slow_for >= 1_000
+                && car.fast_at_ms > 0
+                && now_ms.saturating_sub(car.fast_at_ms) <= 4_000
+            {
+                Some(HazardKind::Spin)
+            } else if eligible && racing && slow_for >= 5_000 {
+                Some(HazardKind::Slow)
+            } else {
+                None
+            };
+            let (x, y) = car
+                .position
+                .as_ref()
+                .map_or((0.0, 0.0), |position| (position.x, position.y));
+
+            if let Some(kind) = kind {
+                match self.hazards.get_mut(number) {
+                    Some(hazard) => {
+                        if hazard_priority(&kind) > hazard_priority(&hazard.kind) {
+                            hazard.kind = kind;
+                        }
+                        hazard.x = x;
+                        hazard.y = y;
+                        hazard.moving_since_ms = 0;
+                    }
+                    None => {
+                        self.hazards.insert(
+                            *number,
+                            Hazard {
+                                car_number: *number,
+                                x,
+                                y,
+                                kind,
+                                level: 1,
+                                since_ms: now_ms,
+                                moving_since_ms: 0,
+                            },
+                        );
+                    }
+                }
+            } else if self.hazards.contains_key(number) {
+                if car.in_pit || car.finished || !active {
+                    self.hazards.remove(number);
+                    continue;
+                }
+                let Some((kind, moving_since)) = self
+                    .hazards
+                    .get(number)
+                    .map(|hazard| (hazard.kind, hazard.moving_since_ms))
+                else {
+                    continue;
+                };
+                let resume_threshold = match kind {
+                    HazardKind::Stopped => 9.0,
+                    HazardKind::Spin | HazardKind::Slow => 22.0,
+                };
+                if car.speed_mph > resume_threshold {
+                    let moving_since = if moving_since == 0 {
+                        now_ms
+                    } else {
+                        moving_since
+                    };
+                    if now_ms.saturating_sub(moving_since) >= 1_500 {
+                        self.hazards.remove(number);
+                    } else if let Some(hazard) = self.hazards.get_mut(number) {
+                        hazard.moving_since_ms = moving_since;
+                    }
+                } else if let Some(hazard) = self.hazards.get_mut(number) {
+                    hazard.moving_since_ms = 0;
+                    hazard.x = x;
+                    hazard.y = y;
+                }
+            }
+        }
+
+        let stale = self
+            .hazards
+            .keys()
+            .copied()
+            .filter(|number| {
+                if present.contains(number) {
+                    return false;
+                }
+                self.cars.get(number).is_none_or(|car| {
+                    !active
+                        || car.in_pit
+                        || car.finished
+                        || now_ms.saturating_sub(car.last_seen_at_ms) > 10_000
+                })
+            })
+            .collect::<Vec<_>>();
+        for number in stale {
+            self.hazards.remove(&number);
+        }
+
+        let hazard_numbers = self.hazards.keys().copied().collect::<Vec<_>>();
+        for number in &hazard_numbers {
+            let nearby = self.hazards.iter().any(|(other_number, other)| {
+                other_number != number
+                    && self.hazards.get(number).is_some_and(|hazard| {
+                        (hazard.x - other.x).hypot(hazard.y - other.y) <= 120.0
+                    })
+            });
+            if let Some(hazard) = self.hazards.get_mut(number) {
+                hazard.level = if now_ms.saturating_sub(hazard.since_ms) > 20_000
+                    || (hazard.kind == HazardKind::Spin
+                        && now_ms.saturating_sub(hazard.since_ms) > 6_000)
+                    || nearby
+                {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+
+        let mut events = Vec::new();
+        for (number, hazard) in &self.hazards {
+            let changed = before.get(number).is_none_or(|previous| {
+                previous.kind != hazard.kind || previous.level != hazard.level
+            });
+            if changed {
+                events.push(EngineEvent::YellowHazardRaised {
+                    car_number: *number,
+                    kind: hazard.kind,
+                    level: hazard.level,
+                });
+            }
+        }
+        for number in before.keys() {
+            if !self.hazards.contains_key(number) {
+                events.push(EngineEvent::YellowHazardCleared {
+                    car_number: *number,
+                });
+            }
+        }
+
+        for number in present {
+            let Some(car) = self.cars.get(number) else {
+                continue;
+            };
+            let mut level = 0;
+            if !self.hazards.contains_key(number) {
+                for hazard in self.hazards.values() {
+                    let dx = hazard.x - car.position.as_ref().map_or(0.0, |p| p.x);
+                    let dy = hazard.y - car.position.as_ref().map_or(0.0, |p| p.y);
+                    let distance = dx.hypot(dy);
+                    let radius = if hazard.level >= 2 { 350.0 } else { 250.0 };
+                    let approaching = dx * car.velocity_x + dy * car.velocity_y > 0.0;
+                    if distance <= radius && (distance < 60.0 || car.speed_mph < 7.5 || approaching)
+                    {
+                        level = level.max(hazard.level);
+                    }
+                }
+            }
+
+            if let Some(car) = self.cars.get_mut(number) {
+                if level > 0 {
+                    let was_active = car.yellow_active(now_ms);
+                    let changed = !was_active || car.yellow_level != level;
+                    car.yellow_at_ms = now_ms;
+                    car.yellow_level = level;
+                    if changed {
+                        events.push(EngineEvent::YellowFlagApplied {
+                            car_number: *number,
+                            level,
+                        });
+                    }
+                } else if !car.yellow_active(now_ms) {
+                    car.yellow_level = 0;
+                }
+            }
+        }
+        events
+    }
+
+    fn evaluate_blue_flags(
+        &mut self,
+        present: &BTreeSet<i32>,
+        now_ms: i64,
+        active: bool,
+        neutralized: bool,
+        timed_mode: bool,
+        endurance_mode: bool,
+    ) -> Vec<EngineEvent> {
+        let required_lap_gap = (self.checkpoints_per_lap - 1).max(1);
+        let mut events = Vec::new();
+
+        for receiver_number in present {
+            let Some(receiver) = self.cars.get(receiver_number) else {
+                continue;
+            };
+            let receiver_data = (
+                receiver.entry.class_rank,
+                receiver.total_checkpoints,
+                receiver
+                    .position
+                    .as_ref()
+                    .map_or((0.0, 0.0), |p| (p.x, p.y)),
+                receiver.velocity_x,
+                receiver.velocity_y,
+                receiver.speed_mph,
+                receiver.in_pit,
+                receiver.finished,
+            );
+            let mut found = false;
+            let mut approachers = Vec::new();
+
+            if active
+                && !neutralized
+                && !timed_mode
+                && self.checkpoints_per_lap > 0
+                && !receiver_data.6
+                && !receiver_data.7
+                && receiver_data.5 > 5.0
+            {
+                for faster_number in present {
+                    if faster_number == receiver_number {
+                        continue;
+                    }
+                    let Some(faster) = self.cars.get(faster_number) else {
+                        continue;
+                    };
+                    if faster.finished {
+                        continue;
+                    }
+                    let lapped = i64::from(faster.total_checkpoints) - i64::from(receiver_data.1)
+                        >= i64::from(required_lap_gap);
+                    let faster_class = endurance_mode
+                        && faster.entry.class_rank < receiver_data.0
+                        && !faster.in_pit
+                        && faster.speed_mph > 5.0;
+                    if !lapped && !faster_class {
+                        continue;
+                    }
+                    let (receiver_x, receiver_y) = receiver_data.2;
+                    let (faster_x, faster_y) =
+                        faster.position.as_ref().map_or((0.0, 0.0), |p| (p.x, p.y));
+                    let dx = faster_x - receiver_x;
+                    let dy = faster_y - receiver_y;
+                    if dx.hypot(dy) < 130.0 && dx * receiver_data.3 + dy * receiver_data.4 < 0.0 {
+                        found = true;
+                        if !faster.in_pit && faster.speed_mph > 5.0 {
+                            approachers.push(*faster_number);
+                        }
+                    }
+                }
+            }
+
+            for faster_number in approachers {
+                if let Some(faster) = self.cars.get_mut(&faster_number) {
+                    faster.blue_approach_at_ms = now_ms;
+                }
+            }
+
+            let Some(receiver) = self.cars.get_mut(receiver_number) else {
+                continue;
+            };
+            if receiver.blue_flag.infractions > 0
+                && receiver.blue_flag.last_infraction_at_ms > 0
+                && now_ms.saturating_sub(receiver.blue_flag.last_infraction_at_ms) > 600_000
+            {
+                receiver.blue_flag.infractions = 0;
+                receiver.blue_flag.last_infraction_at_ms = 0;
+            }
+
+            if found {
+                if !receiver.blue_flag.active {
+                    receiver.blue_flag.active = true;
+                    receiver.blue_flag.since_ms = now_ms;
+                    events.push(EngineEvent::BlueFlagStarted {
+                        car_number: *receiver_number,
+                    });
+                }
+                receiver.blue_flag.last_seen_ms = now_ms;
+                if now_ms.saturating_sub(receiver.blue_flag.since_ms) >= 15_000 {
+                    receiver.blue_flag.since_ms = now_ms;
+                    receiver.blue_flag.infractions =
+                        receiver.blue_flag.infractions.saturating_add(1);
+                    receiver.blue_flag.last_infraction_at_ms = now_ms;
+                    events.push(EngineEvent::BlueFlagIgnored {
+                        car_number: *receiver_number,
+                        infraction: receiver.blue_flag.infractions,
+                    });
+                    if receiver.blue_flag.infractions >= 3 {
+                        events.push(EngineEvent::BlueFlagPenalty {
+                            car_number: *receiver_number,
+                        });
+                        receiver.blue_flag.infractions = 0;
+                    }
+                }
+            } else if receiver.blue_flag.active
+                && now_ms.saturating_sub(receiver.blue_flag.last_seen_ms) > 2_000
+            {
+                receiver.blue_flag.active = false;
+                receiver.blue_flag.since_ms = 0;
+                events.push(EngineEvent::BlueFlagCleared {
+                    car_number: *receiver_number,
+                });
+            }
+        }
+        events
+    }
+
     pub fn apply_speed(&mut self, input: SpeedInput, now_ms: i64) -> Result<(), EngineError> {
         if input.car < 0
             || !input.speed.is_finite()
@@ -624,14 +1116,6 @@ impl RaceEngine {
             return Err(EngineError::UnknownDriver(driver_name));
         }
 
-        let speed_mph = input.speed.max(0.0) * METRES_PER_SECOND_TO_MPH;
-        let driver = car.drivers.entry(driver_name.clone()).or_default();
-        if speed_mph > 5.0 {
-            driver.move_at_ms = now_ms;
-        }
-        driver.seen_at_ms = now_ms;
-        car.speed_mph = speed_mph;
-        car.last_seen_at_ms = now_ms;
         car.vehicles.insert(
             driver_name,
             VehicleState {
@@ -735,6 +1219,7 @@ mod tests {
         vec![CarEntry {
             number: 7,
             class_name: "GT3".to_owned(),
+            class_rank: 0,
             team: "Synthetic Team".to_owned(),
             drivers: vec!["DRIVER_A".to_owned(), "DRIVER_B".to_owned()],
         }]
@@ -888,6 +1373,7 @@ mod tests {
 
         let car = engine.car(7).unwrap();
         assert!(car.vehicles.contains_key("DRIVER_A"));
+        assert_eq!(car.speed_mph, 0.0);
         assert_eq!(car.lap_panels["DRIVER_A"].sample.best, 89_000);
     }
 
@@ -961,18 +1447,280 @@ mod tests {
         assert_eq!(engine.car(7).unwrap().total_checkpoints, 1);
     }
 
+    fn race_control_context(
+        now_ms: i64,
+        active: bool,
+        neutralized: bool,
+        timed_mode: bool,
+        racing: bool,
+        endurance_mode: bool,
+    ) -> RaceControlContext {
+        RaceControlContext {
+            now_ms,
+            active,
+            neutralized,
+            timed_mode,
+            racing,
+            endurance_mode,
+        }
+    }
+
+    fn two_car_engine(class_rank_a: i32, class_rank_b: i32) -> RaceEngine {
+        RaceEngine::new(
+            vec![
+                CarEntry {
+                    number: 1,
+                    class_name: "GT3".to_owned(),
+                    class_rank: class_rank_a,
+                    team: "Team A".to_owned(),
+                    drivers: vec!["DRIVER_A".to_owned()],
+                },
+                CarEntry {
+                    number: 2,
+                    class_name: "GT4".to_owned(),
+                    class_rank: class_rank_b,
+                    team: "Team B".to_owned(),
+                    drivers: vec!["DRIVER_B".to_owned()],
+                },
+            ],
+            40,
+            1_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stopped_car_creates_yellow_hazard_and_nearby_car_gets_flag() {
+        let mut engine = two_car_engine(0, 1);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 60.0, false, 0),
+            ],
+            9_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 120.0, false, 0),
+            ],
+            12_000,
+            true,
+        );
+
+        let events = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(12_000, true, false, false, true, false),
+        );
+        let hazard = engine.hazards().next().unwrap();
+        assert_eq!(hazard.car_number, 1);
+        assert_eq!(hazard.kind, HazardKind::Stopped);
+        assert_eq!(hazard.level, 1);
+        assert!(engine.car(2).unwrap().yellow_active(12_000));
+        assert_eq!(engine.car(2).unwrap().yellow_level, 1);
+        assert!(events.contains(&EngineEvent::YellowFlagApplied {
+            car_number: 2,
+            level: 1,
+        }));
+
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 120.0, false, 0),
+            ],
+            32_001,
+            true,
+        );
+        engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(32_001, true, false, false, true, false),
+        );
+        assert_eq!(engine.hazards().next().unwrap().level, 2);
+        assert_eq!(engine.car(2).unwrap().yellow_level, 2);
+
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 130.0, false, 0),
+                row("DRIVER_B", 0, 140.0, false, 0),
+            ],
+            33_001,
+            true,
+        );
+        engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(33_001, true, false, false, true, false),
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 160.0, false, 0),
+                row("DRIVER_B", 0, 170.0, false, 0),
+            ],
+            34_501,
+            true,
+        );
+        let events = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(34_501, true, false, false, true, false),
+        );
+        assert!(engine.hazards().next().is_none());
+        assert!(events.contains(&EngineEvent::YellowHazardCleared { car_number: 1 }));
+    }
+
+    #[test]
+    fn faster_class_behind_lapped_car_triggers_blue_flag_and_three_strikes() {
+        let mut engine = two_car_engine(0, 1);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+
+        let events = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(2_000, true, false, false, true, true),
+        );
+        assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
+        assert!(engine.car(2).unwrap().blue_flag.active);
+        assert!(engine.car(1).unwrap().blue_approach_active(2_000));
+
+        let first = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(17_000, true, false, false, true, true),
+        );
+        let second = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(32_000, true, false, false, true, true),
+        );
+        let third = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(47_000, true, false, false, true, true),
+        );
+        assert!(first.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 1,
+        }));
+        assert!(second.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 2,
+        }));
+        assert!(third.contains(&EngineEvent::BlueFlagIgnored {
+            car_number: 2,
+            infraction: 3,
+        }));
+        assert!(third.contains(&EngineEvent::BlueFlagPenalty { car_number: 2 }));
+        assert_eq!(engine.car(2).unwrap().blue_flag.infractions, 0);
+
+        let cleared = engine.evaluate_race_control(
+            &[2],
+            race_control_context(50_001, true, false, false, true, true),
+        );
+        assert!(cleared.contains(&EngineEvent::BlueFlagCleared { car_number: 2 }));
+        assert!(!engine.car(2).unwrap().blue_flag.active);
+    }
+
+    #[test]
+    fn lapped_same_class_car_gets_blue_flag_but_neutralized_and_timed_modes_do_not() {
+        let mut engine = two_car_engine(0, 0);
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 100, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        engine.apply_snapshot(
+            &[
+                row("DRIVER_A", 100, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+        let events = engine.evaluate_race_control(
+            &[1, 2],
+            race_control_context(2_000, true, false, false, true, true),
+        );
+        assert!(events.contains(&EngineEvent::BlueFlagStarted { car_number: 2 }));
+
+        let mut suppressed = two_car_engine(0, 1);
+        suppressed.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 100.0, false, 0),
+                row("DRIVER_B", 0, 200.0, false, 0),
+            ],
+            1_000,
+            true,
+        );
+        suppressed.apply_snapshot(
+            &[
+                row("DRIVER_A", 0, 120.0, false, 0),
+                row("DRIVER_B", 0, 220.0, false, 0),
+            ],
+            2_000,
+            true,
+        );
+        assert!(
+            suppressed
+                .evaluate_race_control(
+                    &[1, 2],
+                    race_control_context(2_000, true, true, false, true, true),
+                )
+                .is_empty()
+        );
+        assert!(
+            suppressed
+                .evaluate_race_control(
+                    &[1, 2],
+                    race_control_context(2_000, true, false, true, true, true),
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn stationary_car_in_pit_does_not_create_yellow_hazard() {
+        let mut engine = engine();
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 9_000, true);
+        engine.apply_snapshot(&[row("DRIVER_A", 0, 100.0, true, 9_000)], 12_000, true);
+        let events = engine.evaluate_race_control(
+            &[7],
+            race_control_context(12_000, true, false, false, true, false),
+        );
+        assert!(engine.hazards().next().is_none());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::YellowHazardRaised { .. }))
+        );
+    }
+
     #[test]
     fn roster_rejects_duplicate_driver_identity() {
         let entries = vec![
             CarEntry {
                 number: 1,
                 class_name: "GT3".to_owned(),
+                class_rank: 0,
                 team: "A".to_owned(),
                 drivers: vec!["SHARED".to_owned()],
             },
             CarEntry {
                 number: 2,
                 class_name: "GT4".to_owned(),
+                class_rank: 1,
                 team: "B".to_owned(),
                 drivers: vec!["SHARED".to_owned()],
             },
