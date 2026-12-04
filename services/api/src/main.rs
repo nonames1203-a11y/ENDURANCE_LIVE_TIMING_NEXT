@@ -718,7 +718,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let response = post_ingest(
             "/api/v1/lapdone",
@@ -731,7 +731,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -881,4 +881,60 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
+    #[tokio::test]
+    async fn configured_speed_sample_updates_rust_engine() {
+        let response = app(configured_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/speed")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(serde_json::json!({
+                        "name": "",
+                        "car": 7,
+                        "speed": 52.4,
+                        "rpm": 0.82,
+                        "gear": "5",
+                        "fuel": 0.7,
+                        "health": 1.0,
+                        "engine": true,
+                        "lights": 1,
+                        "left": false,
+                        "right": false,
+                        "belt": true,
+                        "locked": false,
+                        "odo": 12.5
+                    }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn configured_game_lap_is_attributed_and_accepted() {
+        let now = now_ms();
+        let response = app(configured_state())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/lapdone")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer test-secret")
+                    .body(Body::from(serde_json::json!({
+                        "name": "DRIVER_A",
+                        "car": 0,
+                        "lap": 1,
+                        "time": 91_000,
+                        "at": now
+                    }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
 }
